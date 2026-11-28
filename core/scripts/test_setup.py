@@ -227,6 +227,23 @@ class Lite(Case):
             said = self.run_setup('show', status=1)
         self.assertIn('claude plugin install trampo-runbooks@trampo', said)
 
+    def test_lite_needs_the_parts_its_modes_declare(self):
+        modules = HERE.parent.parent / 'modules'
+        only = {'trampo-mode-card': modules / 'mode-card', 'trampo-runbooks': modules / 'runbooks'}
+        with mock.patch.object(setup, 'installed_parts', return_value=only):
+            said = self.run_setup('show', status=1)
+        self.assertIn('claude plugin install trampo-planning@trampo', said)
+        self.assertIn('claude plugin install trampo-practices@trampo', said)
+
+    def test_a_chosen_mode_needs_the_parts_it_declares(self):
+        self.put_answers(f'team: Harbour Books\nstorage: git\napprovers:\n  - Robin Vale\nmodes:\n  - card\n'
+                         f'repositories:\n  - {self.repo}\noutside: ask-first\n')
+        installed = {k: v for k, v in setup.installed_parts().items() if k != 'trampo-practices'}
+        with mock.patch.object(setup, 'installed_parts', return_value=installed):
+            said = self.run_setup('show', status=1)
+        self.assertIn('claude plugin install trampo-practices@trampo', said)
+        self.assertNotIn('trampo-planning@trampo', said)
+
 
 class NameSuggestion(Case):
     """Setup suggests a workspace name only from the folder's own name, never from who is signed in or anything else."""

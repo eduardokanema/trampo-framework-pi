@@ -1,5 +1,5 @@
 #!/bin/sh
-# One tick for an OS timer: agent-loop.sh <workspace> <verb> <agent>. Verb is tick, monitor or release.
+# One tick for an OS timer: agent-loop.sh <workspace> <verb> <agent>. Verb is run (any kind), or tick, monitor, release or review.
 # Ticks that find nothing to do print one word; a lock stops a slow tick from overlapping the next.
 set -u
 ws=${1:?workspace}; verb=${2:?verb}; name=${3:?agent}

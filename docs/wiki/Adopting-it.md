@@ -107,6 +107,8 @@ a workspace already exists).
    claude plugin marketplace add trampo-framework/trampo
    claude plugin install trampo-core@trampo
    claude plugin install trampo-mode-card@trampo
+   claude plugin install trampo-planning@trampo
+   claude plugin install trampo-practices@trampo
    claude plugin install trampo-runbooks@trampo
    ```
 

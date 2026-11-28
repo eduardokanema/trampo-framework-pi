@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """The evidence rules of a review, applied in code to a findings file before anything is posted.
 
-  review_check.py FINDINGS.json --worktree DIR --diff DIFF [--comments COMMENTS.json] [--post-cap N]
+  review_check.py FINDINGS.json --worktree DIR --diff DIFF [--comments COMMENTS.json] [--post-cap N] [--suppressions FILE]
 
 Prints one line per finding, KEEP or DROP with the rule that dropped it, and exits 1 when any finding was dropped.
 A finding is kept only when its path exists at the head commit, its line quotes the file exactly, it sits within
 10 lines of a changed hunk (or names the other end of a cross-file defect), a claim of absence carries the search
-that proved it, and it was not refuted earlier on code that has not changed since. A nit is never posted and at
-most N findings are (default 12), highest severity first.
+that proved it, it was not refuted earlier on code that has not changed since, and it does not repeat an open finding
+(same path and category, within 3 lines). The team's suppressions table then drops or downgrades a class of finding
+people rejected before; a security finding is never suppressed or downgraded. A nit is never posted and at
+most N findings are (default 12), highest severity first; a security finding is posted over the cap, never traded for time.
 """
 import argparse
+import fnmatch
 import json
 import re
 import sys
@@ -20,6 +23,45 @@ NIT_CLASSES = ('naming', 'formatting', 'style', 'preference')
 ABSENCE = re.compile(r'(?i)\b(does not exist|doesn\'t exist|never called|is not handled|not validated|is not validated|was removed|is missing|no caller)\b')
 NEAR = 10
 HUNK = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
+SAME_SPOT = 3
+COLUMNS = ('id', 'action', 'category', 'path', 'title', 'reason')
+
+
+def suppressions(text):
+    """The rows of the team's suppressions table: | id | action | category | path | title | reason |, where action is
+    suppress or downgrade:<SEVERITY>, category and path take *, path is a glob and title a regular expression in which a
+    literal bar is written \\|."""
+    rules = []
+    for line in str(text).splitlines():
+        cells = [c.strip().replace('\\|', '|') for c in re.split(r'(?<!\\)\|', line.strip())[1:-1]]
+        if len(cells) != len(COLUMNS) or cells[0] in ('id', '') or set(cells[0]) <= set('-: '):
+            continue
+        rule = dict(zip(COLUMNS, cells))
+        if rule['action'] == 'suppress' or rule['action'].removeprefix('downgrade:') in SEVERITY:
+            rules.append(rule)
+    return rules
+
+
+def ruled(f, rules):
+    """(the rule that suppresses f, f as the first matching downgrade leaves it). Security is outside every rule."""
+    if f.get('category') == 'security':
+        return None, f
+    def fits(r):
+        try:
+            title = r['title'] == '*' or re.search(r['title'], str(f.get('title', '')), re.I)
+        except re.error:
+            return False
+        return (r['category'] in ('*', f.get('category')) and (r['path'] == '*' or fnmatch.fnmatch(str(f.get('path', '')), r['path']))
+                and bool(title))
+    hits = [r for r in rules if fits(r)]
+    stop = next((r for r in hits if r['action'] == 'suppress'), None)
+    if stop:
+        return stop, f
+    for r in hits:
+        lower = r['action'].removeprefix('downgrade:')
+        if SEVERITY.index(lower) > SEVERITY.index(f['severity']):
+            return None, {**f, 'severity': lower}
+    return None, f
 
 
 def changed(diff):
@@ -38,7 +80,7 @@ def norm(text):
     return ' '.join(str(text).split())
 
 
-def judge(f, tree, hunks, refuted):
+def judge(f, tree, hunks, refuted, opened=()):
     path, line = str(f.get('path', '')), f.get('line')
     if f.get('severity') not in SEVERITY:
         return 'severity is not one of ' + ', '.join(SEVERITY)
@@ -63,6 +105,9 @@ def judge(f, tree, hunks, refuted):
         return 'absence is proven by a search: a claim that something does not exist carries grep_evidence'
     if (path, line) in refuted:
         return 'a finding already refuted on this code is not raised again'
+    if any(c.get('open') and c.get('path') == path and c.get('category') == f.get('category') and isinstance(c.get('line'), int)
+           and abs(c['line'] - line) <= SAME_SPOT for c in opened):
+        return 'duplicates an open finding at the same spot'
     return None
 
 
@@ -79,17 +124,20 @@ def refuted_spots(comments, tree):
     return spots
 
 
-def check(findings, tree, diff, comments=(), cap=12):
+def check(findings, tree, diff, comments=(), cap=12, rules=()):
     tree, hunks = Path(tree), changed(diff)
     refuted = refuted_spots(comments, tree)
     rows, kept = [], []
     for i, f in enumerate(findings.get('findings', []), 1):
-        why = judge(f, tree, hunks, refuted)
+        why = judge(f, tree, hunks, refuted, comments)
+        if not why:
+            stop, f = ruled(f, rules)
+            why = f"suppressed by {stop['id']}: {stop['reason']}" if stop else None
         rows.append((i, f, why))
         if not why and f.get('severity') != 'NIT':
             kept.append((i, f))
     kept.sort(key=lambda t: (SEVERITY.index(t[1]['severity']), t[0]))
-    post = {i for i, _ in kept[:cap]}
+    post = {i for i, _ in kept[:cap]} | {i for i, f in kept if f.get('category') == 'security'}
     return [(i, f, why or ('KEEP' if i in post else 'over the cap' if f.get('severity') != 'NIT' else 'a nit is recorded, never posted'))
             for i, f, why in rows], post
 
@@ -101,10 +149,12 @@ def main(argv=None):
     p.add_argument('--diff', required=True)
     p.add_argument('--comments')
     p.add_argument('--post-cap', type=int, default=12)
+    p.add_argument('--suppressions')
     a = p.parse_args(argv)
     comments = json.loads(Path(a.comments).read_text(encoding='utf-8')) if a.comments else []
+    rules = suppressions(Path(a.suppressions).read_text(encoding='utf-8')) if a.suppressions else []
     rows, post = check(json.loads(Path(a.findings).read_text(encoding='utf-8')), a.worktree,
-                       Path(a.diff).read_text(encoding='utf-8'), comments, a.post_cap)
+                       Path(a.diff).read_text(encoding='utf-8'), comments, a.post_cap, rules)
     dropped = 0
     for i, f, why in rows:
         verdict = 'KEEP' if why == 'KEEP' else 'DROP'

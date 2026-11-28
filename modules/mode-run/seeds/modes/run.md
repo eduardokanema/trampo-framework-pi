@@ -8,6 +8,8 @@ One controller session drives a set of work items to done. It never implements: 
 
 Before the first dispatch, once. Look up what can be looked up; prove each capability with a read-only check; then ask the owner every remaining question in one numbered list, each with a default. Record the answers and write the verdict in the first line of `readiness.md`. A question that comes up later and was not asked here is a readiness defect: record it as one.
 
+When the run starts from a plan and its items do not exist yet, first test whether the plan is a good one with `/trampo-practices:grill-me`, until the owner and you agree on every decision in it or mark it open with who answers it. Then draft the items: the epic and its items with `/trampo-planning:write-epic`, then each story's criteria with `/trampo-planning:write-acceptance-criteria` and each task's or bug's body with `/trampo-planning:write-task-description`. The drafts go to the owner with the questions, and creating them in the tracker is a separate step the owner approves. An existing item whose acceptance criteria cannot be checked gets a redraft from `/trampo-planning:write-acceptance-criteria`, asked as one numbered question with that draft as its default.
+
 ## Plan gate
 
 `run.py plan <items>` reads each item from the tracker and groups them into steps by what each waits on. Check two things the graph cannot show: surfaces two items both change, and items that wait on a person. Show the plan and wait for the owner's word before the first dispatch.

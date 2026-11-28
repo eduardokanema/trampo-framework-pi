@@ -4,6 +4,72 @@ What changes for a team using Trampo, newest first. The format follows Keep a Ch
 change are in `docs/decisions.md`. An entry marked (gap filler) or (new) is this product's own and not the practice it
 was built from. Unless an entry says more, upgrading means setting `core_version` in `workspace.yaml` to the new version.
 
+## [0.6.0] - 2026-11-28
+
+### Added
+
+- An unattended review agent in `mode-agents` (new). `agent.py review <name>` lists the open change requests through the code-host slot and starts one review worker per change, never on its own, under a cap; the worker follows the new `review-agent` skill and the `mode-review` rules. It comments and never approves, merges, pushes or resolves. A change it could not review (the worker did not start, did not report within `review_minutes`, or said why) gets "Not reviewed ... This is not a pass" on the change and is tried again a day later; a code host that does not answer is told to a person once a day. Silence never approves. A push that moves a change's head commit gets a fresh review. Set it up from `docs/agents.md` section 6.
+- People decide the agent's findings by replying `accept <id>` or `reject <id>: <why>` on the change. Each finding posted and each decision is a `finding` event with a `--verdict` (`posted`, `accepted`, `rejected`, `not-reviewed`) in the ledger, and `event.py stats` and `report` print the counts and how many of the decided findings people accepted.
+- A rejection or correction becomes a candidate in `memory/review/lessons.md` (new seed, with its row in `memory/review/review.md`). The agent never accepts one: a person does, by rewriting it as a standard. Copy the two review seeds into the workspace when you upgrade.
+- A planning part, `trampo-planning` (new). `write-epic`, `write-task-description` and `write-acceptance-criteria` draft an epic and its items, a task or bug description, and acceptance criteria, and each sizes its draft with `estimate-story-points`, which only proposes. They show drafts and never create or change anything in a tracker. The team's house style (item types, point scale, planning window, markup) is read from the file its CLAUDE.md or AGENTS.md names, else from the default `house-style.md` in the part. It needs nothing: no core, no slot, no mode.
+- A practices part, `trampo-practices` (new). `reproduce-first` reproduces a bug before it is fixed, `code-principles` weighs design principles in a set order, `watch-change` watches a change after it lands (its state under `~/.claude/state/watch-change/`, `WATCH_CHANGE_HOME` moves it; only flags Linux and macOS share), and `grill-me` questions a plan until every decision in it is agreed (written after the grilling skill by Matt Pocock, MIT licence, credited in `NOTICE`). It needs nothing: no core, no slot, no mode.
+- The modes call these skills as required steps, and a part ships only skills a mode calls, directly or through another skill it ships (owner decision 2026-11-28). Card mode: `write-acceptance-criteria` or `write-task-description` drafts the corrected text when the premise check finds a discrepancy, `reproduce-first` is a bug's first slice, and `code-principles` chooses between fixes and backs every build brief's reuse step, and `watch-change` watches a change whose failures only show over time. Triage drafts its items with `write-task-description`. Agents: card triage drafts with `write-task-description` or `write-acceptance-criteria`, and an item the card agent needs is a `write-task-description` draft. Epic run: readiness tests a plan with `grill-me`, then drafts a run's missing items with `write-epic`, `write-acceptance-criteria` and `write-task-description`. The card mode now depends on `trampo-planning` and `trampo-practices`, the run mode on both, and the triage and agents modes on `trampo-planning`: install them with `claude plugin install trampo-planning@trampo` and `claude plugin install trampo-practices@trampo`. Setup reads each chosen mode's declared dependencies: lite, or a full setup that chooses a mode, is refused while a part it declares is missing, and the refusal names the install command. A workspace's mode files are not rewritten on upgrade: existing teams copy the new lines from the seeds into their own `modes/card.md`, `modes/triage.md`, `modes/agents.md` and `modes/run.md`.
+
+### Changed
+
+- Code-host adapters need to return `head`, the change's head commit, on `list` and `status` rows (the contract check now requires it; the mock adapter has it, with `sim-push` to move it). The review agent keys "already reviewed" on the review and its head. An adapter with no `head` is said once on the change and told to a person, and pushes after the first review go unreviewed until it is fixed.
+- The review agent's worker writes one findings file and posts nothing: `agent.py reviewed <name> <review> --findings --worktree --diff` runs the evidence rules in code and posts a summary (never an approval) and what passed, so a worker cannot post past the checker. Matching the reference review: a repeat of an open finding (same path and category, within 3 lines) is dropped; a finding a person rejected is not raised again on unchanged code; a finding still undecided when the change closes is counted `ignored` (a new `--verdict`); a rejected BLOCKER, a change waiting past `intake_hours` for a review, and more than `max_comments` of the agent's comments on one change (it pauses itself) are told to a person; a candidate lesson names no account. New review seeds `memory/review/standards.md` and `memory/review/suppressions.md`; `review_check.py --suppressions` applies the table, never to a security finding. Copy the review seeds when you upgrade.
+- The agent foundation: every agent goes through shared code in `agent.py` (`begin`, `start`, `tell`, `ledger`, `candidate`), `agent.py run <name>` runs any agent by its definition's kind (point timers at it), and `agent.py new <name> <kind>` writes a definition with its kind's fields. The contract is in `docs/agents.md`, "The agent contract"; the review agent's code moved to `review_agent.py` as its first kind built on it. The release monitor now honours a pause.
+- Security, then quality, then velocity: `review_check.py` posts a security finding over the post cap, and the review mode never downgrades or leaves out a security finding to save time; one the evidence rules drop goes into the summary as unchecked.
+- Launch and stop programs get `--` before the item's id (start them with `[ "$1" = -- ] && shift`), and an id that could read as an option or a path (a leading `-`, a `/`, a space) is never passed to either: the card agent leaves that item alone and tells a person once.
+
+### Fixed
+
+- The release monitor takes up each done item once: an item that ended as a PASS is no longer watched again on the next tick, so a later failure elsewhere does not FAIL it.
+- The release monitor's first tick no longer watches every item in the tracker's history, which made one failing system FAIL all of them: it watches only items done after it started. The tracker's rows carry no done time, so a lookback window is not offered.
+- The card close-out's runbook step works for a sandboxed worker without opening `runbooks/` to it: the worker stages system facts in `sessions/<item>/runbooks/<system>.md`, and the card close, the controller's `run.py confirm` once QA passed, or the card agent's tick at ready for release appends them to `runbooks/systems/<system>.md` under a dated heading, once, as a journal write in the ledger. Promotion waits until the card's session has ended, and opens each staged file without following a link, on the descriptor: a link, a hard link, anything but a regular file, a file over 64 KB, a flow, front matter or a new runbook is refused and told to a person once. The worker sandbox never holds the runbooks.
+- An approver's question back on a waiting item no longer ends the wait and restarts the worker on a guess: a reply holding a question mark keeps the wait, shows in the tick's output and is told to a person once.
+- A card item reassigned away from the agent while its worker runs no longer leaves that worker running unseen: the tick runs the definition's new `stop` program with the item, and with none (or one that fails) tells a person once. It stops only items it launched, read from its record in `.trampo/agents/`, outside every worker's sandbox, never from the pool a worker could write.
+- A damaged agent state file no longer reads as empty, which restarted a wait without its answer and repeated notices: the agent stops on it (`damaged`), changes no state, takes no answer off the ask slot, `wait` or `reviewed` refuses when it would read the damaged file, and it tells a person once until the file is repaired or removed.
+
+### Known differences
+
+What the practice this was built from does and 0.6.0 does not do yet, with the release that brings it. Until then a team
+that wants the rule keeps it by hand, in its own `CLAUDE.md` or `AGENTS.md`.
+
+- Next, in 0.6.x, security first:
+  - Production reads run only through the redacting monitoring slot, in a person's session or its read-only helper, never
+    in a sandboxed or unattended worker. A source with no filter gives counts and single values, and no personal data
+    goes into a record.
+  - One command puts a production-derived file in the team's evidence store and returns its key, version and checksum;
+    the record keeps only that row.
+  - Workers get no wildcard host, no production host and no cloud credential folder, and each item only the hosts its
+    readiness lists. Their credentials are test-only, proven by must-pass and must-fail probes before a run or an agent
+    starts.
+  - An agent re-reads that it still owns an item before every tracker write.
+  - Notifications and asks carry only id, source, state, title, link and a one-line reason.
+  - The tracker contract refuses ids outside the team's project on reads too, keeps credentials out of program
+    arguments, searches closed items, and a claim also sets the current iteration.
+  - A worker brief says a refusal stops the item, with no route around it by another tool; a guard hook, in log mode,
+    flags risky commands.
+  - Seeded rules: the person's latest scope instruction binds (review only, no edits, pause, stop), and a credential the
+    work was not given or a change wider than asked waits for a yes. The working rules the product was built under (no
+    dashes or machine tells, a helper past three file reads, short answers in a set shape) become seeded team rules,
+    with personal examples under `people/`.
+  - A test-environment write names its item and records its undo.
+  - Readiness for a single card or a draft, not only an epic run, with capability checks that read and never write, and
+    a secret's existence, never its value.
+  - Card triage also drops credentials, secrets, infrastructure, cloud and schema changes and production writes.
+  - Card mode traces the normal sign-in path before it builds fixtures for a sign-in-gated flow, and its build briefs
+    quote the repository's own standards.
+  - The release monitor opens each window at the production deploy, and a FAIL names the last good build.
+  - The session skill sends run and review work to their own modes.
+- Later: the security agent and a before-and-after security proof (0.7); approval colours, a ready-for-release gate in
+  code, worker claims and test-environment locks (0.8); unattended delivery of Green work (0.9). `ROADMAP.md` has each.
+- Known limits of 0.6.0: a worker can write a false session-end event, so runbook promotion can run before its session
+  really ended; the link-safe read keeps that to the worker's own staged text. A reassigned item that is waiting keeps its
+  place under the agent's cap until its wait ends.
+
 ## [0.5.0] - 2026-11-27
 
 ### Changed

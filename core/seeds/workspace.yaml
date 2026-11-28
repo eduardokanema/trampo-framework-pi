@@ -3,7 +3,7 @@
 team: <team name>
 storage: git            # git, or files for a team with no git (a shared folder)
 branch: main
-core_version: 0.5.0
+core_version: 0.6.0
 
 # Who may approve a gated action. One owner lists one name. On git the name is the person's git user name.
 approvers: []

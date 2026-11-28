@@ -4,4 +4,6 @@ Standards and lessons a review checks, and classes of defect fixed before.
 
 | File | Holds | Read trigger |
 | --- | --- | --- |
-| none yet | | |
+| `memory/review/standards.md` | the team's review standards, each with an id a finding cites | every review |
+| `memory/review/suppressions.md` | classes of finding dropped or downgraded in code, never a security one | every review; before adding a row |
+| `memory/review/lessons.md` | candidate lessons from people overruling a review agent's finding, each waiting for a person's decision | before deciding a candidate; a review checks only accepted lessons |

@@ -210,6 +210,73 @@ class CardClose(Case):
         self.card('runbook: left in sessions/item-12/session.md, the team has no runbooks', runbooks=False)
         self.assertIn('closed', self.run_cmd(*self.DONE))
 
+    def stage(self, name, text):
+        f = Path(self.ws) / 'sessions/item-12/runbooks' / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        return f
+
+    def test_a_done_close_appends_the_staged_system_facts_dated_once_and_in_the_ledger(self):
+        self.card('runbook: sessions/item-12/runbooks/billing.md')
+        billing = Path(self.ws) / 'runbooks/systems/billing.md'
+        billing.write_text('---\nbasis: code\n---\n\n# billing\n')
+        self.stage('billing.md', '- The export button moved to Reports (observed)\n')
+        out = self.run_cmd(*self.DONE)
+        self.assertIn('promoted runbooks/systems/billing.md', out)
+        text = billing.read_text()
+        self.assertTrue(text.startswith('---\nbasis: code\n---\n\n# billing\n'))
+        self.assertRegex(text, r'\n## From item-12 \(\d{4}-\d{2}-\d{2}\)\n\n- The export button moved to Reports \(observed\)\n$')
+        writes = [e for e in common.load_events(self.ws)[0] if e.get('ev') == 'write' and e.get('path') == 'runbooks/systems/billing.md']
+        self.assertEqual([e.get('subject') for e in writes], ['item-12'])
+        self.assertEqual(event.promote_runbooks(self.ws, 'item-12'), ([], []))
+        self.assertEqual(billing.read_text(), text)
+
+    def test_a_flow_front_matter_a_new_runbook_or_a_link_is_refused_said_and_never_written(self):
+        self.card('runbook: none learned')
+        ws = Path(self.ws)
+        (ws / 'runbooks/flows').mkdir()
+        flow = ws / 'runbooks/flows/checkout.md'
+        flow.write_text('---\nstatus: replayed\n---\n')
+        self.stage('flows/checkout.md', 'status: not-yet-replayed\n')
+        self.stage('billing.md', '---\nbasis: observed\n---\n- trust me\n')
+        self.stage('ledger.md', '- a system with no runbook yet\n')
+        (ws / 'sessions/item-12/runbooks/orders.md').symlink_to(ws / 'workspace.yaml')
+        (ws / 'runbooks/systems/orders.md').write_text('# orders\n')
+        out = self.run_cmd(*self.DONE)
+        self.assertIn('closed', out)
+        for words in ('never a flow', 'front matter', 'never starts a runbook', 'is a link'):
+            self.assertIn(words, out)
+        self.assertEqual(flow.read_text(), '---\nstatus: replayed\n---\n')
+        self.assertEqual((ws / 'runbooks/systems/billing.md').read_text(), '# billing\n')
+        self.assertEqual((ws / 'runbooks/systems/orders.md').read_text(), '# orders\n')
+        self.assertFalse((ws / 'runbooks/systems/ledger.md').exists())
+
+    def test_nothing_is_promoted_while_the_cards_session_is_still_open(self):
+        self.card('runbook: sessions/item-12/runbooks/billing.md')
+        billing = Path(self.ws) / 'runbooks/systems/billing.md'
+        self.stage('billing.md', '- The export button moved to Reports (observed)\n')
+        self.assertEqual(event.promote_runbooks(self.ws, 'item-12'), ([], []))
+        self.assertEqual(billing.read_text(), '# billing\n')
+        self.assertIn('promoted runbooks/systems/billing.md', self.run_cmd(*self.DONE))
+
+    def test_a_hard_link_a_pipe_an_oversized_file_or_a_link_is_refused_and_nothing_outside_staging_is_read(self):
+        self.card('runbook: none learned')
+        ws = Path(self.ws)
+        outside = ws / 'outside.md'
+        outside.write_text('- OUTSIDE-SECRET\n')
+        for name in ('orders', 'ledger', 'big'):
+            (ws / f'runbooks/systems/{name}.md').write_text(f'# {name}\n')
+        staged = self.stage('big.md', '- x\n' * (event.STAGED_MAX // 4 + 1)).parent
+        os.link(outside, staged / 'billing.md')
+        os.mkfifo(staged / 'orders.md')
+        (staged / 'ledger.md').symlink_to(outside)
+        out = self.run_cmd(*self.DONE)
+        for words in ('more than one name', 'not a regular file', 'is a link', 'larger than'):
+            self.assertIn(words, out)
+        for f in (ws / 'runbooks/systems').iterdir():
+            self.assertNotIn('OUTSIDE-SECRET', f.read_text())
+            self.assertEqual(f.read_text(), f'# {f.stem}\n')
+
     def test_the_card_mode_and_its_record_template_carry_the_step(self):
         card = Path(__file__).resolve().parent.parent.parent / 'modules/mode-card'
         mode = ' '.join((card / 'seeds/modes/card.md').read_text().split())
@@ -406,6 +473,17 @@ class Report(Case):
         self.emit('--ev', 'touch', '--cause', 'verification', '--fp', 'Exports:Wrong_Total', sid='a', kind='triage')
         self.emit('--ev', 'block', '--cause', 'tooling', '--fp', 'exports:wrong-total', sid='b', kind='triage')
         self.assertIn('exports:wrong-total: 2 sessions (a, b)', self.run_cmd('report'))
+
+    def test_the_review_agents_findings_and_what_people_said_of_them_are_counted(self):
+        self.emit('--ev', 'start', '--subject', 'R1', sid='r', kind='review')
+        for verdict in ('posted', 'posted', 'posted', 'accepted', 'rejected', 'ignored', 'not-reviewed'):
+            self.emit('--ev', 'finding', '--verdict', verdict, '--refs', 'R1:F1', sid='r', kind='review')
+        out = self.run_cmd('stats')
+        self.assertIn('review findings: posted 3, accepted 1, rejected 1, ignored 1, not reviewed 1; people accepted 1 of the 2 they decided', out)
+
+    def test_a_finding_needs_its_verdict_and_nothing_else_takes_one(self):
+        self.assertIn('--verdict', self.refused('--ev', 'finding', kind='review'))
+        self.assertIn('--verdict', self.refused('--ev', 'touch', '--cause', 'other', '--verdict', 'posted'))
 
     def test_open_blocks_wait_until_cleared(self):
         self.emit('--ev', 'start', '--subject', 'refund-letter')

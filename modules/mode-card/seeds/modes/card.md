@@ -35,6 +35,8 @@ Verify every claim the card makes against the code and the data, then write into
 - **Premise check:** confirmed, or the list of discrepancies. Discrepancies go to the card as one comment (drafted,
   shown, posted on a yes with `slot.py . tracker comment <card> <file>`), and the run stops there. A fixture is part of
   the premise: any account, environment or sample the card names is a claim to verify before anything runs against it.
+  Draft the corrected text for that comment with `/trampo-planning:write-acceptance-criteria` (a story) or
+  `/trampo-planning:write-task-description` (a task or a bug), so the item is fixed at its source.
 - **Goal list:** the card cut into vertical slices, each buildable and checkable on its own, each with an estimate.
   Map every requirement of the card to a slice, and label anything you added as *not in the card*.
 - **Requirement-to-test map**, before the first failing test: every scenario and stated rule, the test that proves it,
@@ -64,6 +66,12 @@ rather than blanks. Wait for the person to confirm the goal list and the answers
 For each slice, in order: brief a helper to implement it test first (failing test, then code, then tidy); have a
 different helper check it (section 5); record the verdict and actual against estimate on the goal row. A fail goes
 back to the implementer with the evidence. A slice is done when its check passes.
+
+Every build brief carries a reuse step: before writing code, the helper searches for what already does the job and
+reuses it, weighing any structural choice with `/trampo-practices:code-principles`. When more than one fix would work,
+choose one with `/trampo-practices:code-principles` and write the choice and its reason in the record's Decisions table.
+
+On a bug, the first slice reproduces it before anything is fixed, following `/trampo-practices:reproduce-first`.
 
 ## 3. Full check, then share for review
 
@@ -99,7 +107,8 @@ back to the implementer with the evidence. A slice is done when its check passes
    exists before asking for the permission.
 3. **A merge that starts the production deploy is not the deploy.** Watch the deploying step itself, record it as its
    own gate row, and watch passively afterwards: read health and logs (`slot.py . monitoring query <file>`), send
-   production nothing whose cost nobody measured.
+   production nothing whose cost nobody measured. When the change's failures only show over time (a job, a schedule,
+   an automation), watch it with `/trampo-practices:watch-change`, its last checkpoint covering the rarest event it reads.
 4. When a change spans two things that release on different clocks, name the safe order before either ships.
 5. A card whose rollback class is R2 or R3 rehearses the rollback on staging (deploy, revert, verify) and files the
    evidence before it is offered for release.
@@ -159,14 +168,18 @@ first write a row for every message since the last one. The count that matters i
    that never discriminates. What it finds edits this file or the template now.
 4. Write the one line: what would have made this card need no improvable interaction.
 5. **System facts go to the runbooks.** List what this card learned about a system, as opposed to about the card: a
-   moved screen, a renamed table, a sign-in step, a new step in a flow. Write each into `runbooks/systems/<system>.md`
-   or `runbooks/flows/<flow>.md` now, in this session. A fact seen on the test environment is written as `(observed)`;
-   one read from code or told by someone and not seen is marked `_(verify)_`, and a changed step of a flow sets the
-   flow's `status:` back to `not-yet-replayed`, as a first-load draft would be. What was checked for this card alone
-   stays in the record. Then write one line in the record's close-out: `runbook: <the paths changed>`, or
-   `runbook: none learned`. In a workspace with no `runbooks/` folder (the runbooks part is not installed), keep the
-   facts under the close-out and write `runbook: left in <where>`; nothing fails. A done close warns when the line
-   is missing, and is refused only when the line names a runbook that is not a file.
+   moved screen, a renamed table, a sign-in step. Write each system's facts into `sessions/<item>/runbooks/<system>.md`
+   now, in this session, one fact a line, the file named as the system's runbook under `runbooks/systems/`. A fact seen
+   on the test environment is written as `(observed)`; one read from code or told by someone and not seen is marked
+   `_(verify)_`. Once the card's session has ended, they are promoted from outside any worker's sandbox (the card close,
+   the controller's confirm, or the card agent's tick at ready for release): appended under a dated heading to `runbooks/systems/<system>.md`, once,
+   in the ledger. A promotion never writes a flow, never changes front matter and never starts a new runbook, so put a
+   changed step of a flow, or a system with no runbook yet, under the close-out for a person: they update the flow and
+   set its `status:` back to `not-yet-replayed`. What was checked for this card alone stays in the record. Then write one
+   line in the record's close-out: `runbook: <the staged paths>`, or `runbook: none learned`. In a workspace with no
+   `runbooks/` folder (the runbooks part is not installed), keep the facts under the close-out and write
+   `runbook: left in <where>`; nothing fails. A done close warns when the line is missing, and is refused only when the
+   line names a runbook that is not a file.
 6. Tag the touches and close through the `session` skill, at true close and not at parked-for-review. Waiting on
    someone else's move is a park, with what it waits on.
 7. Commit and share before starting the next card.

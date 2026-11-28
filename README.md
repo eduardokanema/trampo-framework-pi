@@ -10,7 +10,7 @@
 <p align="center"><b>A way of working with AI coding agents that your team builds, and keeps, even when people leave.</b></p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.0-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.6.0-blue">
   <img alt="runs on" src="https://img.shields.io/badge/runs%20on-Claude%20Code-555">
   <img alt="licence" src="https://img.shields.io/badge/licence-Apache--2.0-green">
 </p>
@@ -39,12 +39,15 @@ starts small and grows into how your team already works.
 
 You need Claude Code, Python 3 (tested on 3.12) and git.
 
-**1. Install.** In a terminal, add the marketplace and install three parts: the core, the card mode and runbooks.
+**1. Install.** In a terminal, add the marketplace and install five parts: the core, the card mode, the planning
+and practices parts it calls, and runbooks.
 
 ```bash
 claude plugin marketplace add trampo-framework/trampo
 claude plugin install trampo-core@trampo
 claude plugin install trampo-mode-card@trampo
+claude plugin install trampo-planning@trampo
+claude plugin install trampo-practices@trampo
 claude plugin install trampo-runbooks@trampo
 ```
 
@@ -195,15 +198,21 @@ The next session, by anyone, reads what this one wrote. More in [How it works](d
   health check, retro. [Core rules](core/constitution.md)
 - [x] **Runbooks** (`trampo-runbooks`): system and flow runbooks, a first load from code, replay.
   [Runbooks](modules/runbooks/README.md)
+- [x] **Planning** (`trampo-planning`): drafts an epic and its items, a task or bug description, acceptance criteria
+  and a size. Needs nothing, not even the core. [Planning](modules/planning/README.md)
+- [x] **Practices** (`trampo-practices`): reproduce a bug before fixing it, design principles in a set order, watch a
+  change after it lands, and question a plan until every decision in it is agreed. Needs nothing, not even the core.
+  [Practices](modules/practices/README.md)
 - [x] **Card mode** (`trampo-mode-card`): one work item from intake to done, with a premise check, slices built
   test first, and an independent QA verdict the close checks.
 - [x] **Triage** (`trampo-mode-triage`): alarms and incidents, an index row for every triage, prior art first.
 - [x] **Review** (`trampo-mode-review`): one change reviewed read-only, with evidence rules checked in code.
 - [x] **Epic runs** (`trampo-mode-run`): a controller drives several cards with one worker each.
   [Controllers and agents](docs/wiki/Controllers-and-agents.md)
-- [x] **Unattended agents** (`trampo-mode-agents`): card agent, agents monitor, release monitor, card triage. A
-  person still releases.
-- [ ] **Unattended review agent** that learns from corrections. [Roadmap](ROADMAP.md)
+- [x] **Unattended agents** (`trampo-mode-agents`): card agent, review agent, agents monitor, release monitor, card
+  triage. A person still releases.
+- [x] **Unattended review agent** that learns from corrections: a person's correction becomes a candidate lesson a
+  person accepts. [Controllers and agents](docs/wiki/Controllers-and-agents.md)
 - [ ] **Unattended delivery for low-risk work.** [Roadmap](ROADMAP.md)
 
 Each part installs on its own. A tracker, a chat tool, a code host and monitoring are four slots the team fills with
@@ -246,7 +255,7 @@ flowchart TD
 
 ## Status
 
-Status: 0.5.0. The core, the person-run modes, epic runs, unattended agents and review, with a mock for each slot.
+Status: 0.6.0. The core, the person-run modes, epic runs, unattended agents and review, with a mock for each slot.
 Not yet published. Changes per version: [CHANGELOG.md](CHANGELOG.md). Planned next: [ROADMAP.md](ROADMAP.md).
 
 After an upgrade, update the marketplace, then each plugin you installed, then start a new session:

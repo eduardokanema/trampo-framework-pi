@@ -8,7 +8,7 @@
   event.py emit    --ws DIR --sid SID --kind KIND --ev EV [--subject NAME] [--parent SID] [--cause TAG] [--subtag TEXT]
                    [--ask CLASS] [--by agent|review] [--source S] [--risk R] [--prior P] [--fp SYSTEM:CLASS]
                    [--outcome O] [--goal-met HOW] [--refs a,b] [--min N] [--note TEXT] [--usage JSON]
-                   [--worker ID] [--model NAME] [--effort LEVEL] [--what W] [--severity S]
+                   [--worker ID] [--model NAME] [--effort LEVEL] [--what W] [--severity S] [--verdict V]
   event.py report  --ws DIR [--since DAY] [--until DAY]   (sessions, touches by cause, blocks, outcomes, repeated failure classes)
   event.py waiting --ws DIR                               (every block nobody has cleared, oldest first)
   event.py whoami  --ws DIR                               (who this machine says is at the keyboard)
@@ -19,10 +19,12 @@ The lists each field takes are in core/schemas/event.schema.json; the rules are 
 """
 import argparse
 import difflib
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import statistics
 import sys
 from collections import Counter
@@ -34,7 +36,7 @@ from common import append, config, identity, load_events, path_problem, session_
 from untrusted import DATA, SID_RE, lines as file_lines, outlast_reader, shown
 
 KINDS = ('adhoc', 'card', 'triage', 'run', 'review', 'monitor')
-EVS = ('start', 'touch', 'block', 'clear', 'spawn', 'end', 'usage', 'wrong')
+EVS = ('start', 'touch', 'block', 'clear', 'spawn', 'end', 'usage', 'wrong', 'finding')
 # Written only by the code that checks them: the gate hook records a person's yes, the journal its own writes
 OWN_WRITER = {'approve': "the gate hook, when it reads an approver's own yes", 'write': 'event.py journal', 'remove': 'event.py journal'}
 # `untagged` is what the prompt hook writes before the close gives a touch its cause
@@ -49,11 +51,14 @@ OUTCOMES = ('done', 'parked', 'abandoned', 'no-action', 'card-raised', 'handed-o
 EFFORTS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 WHATS = ('direction', 'action')
 SEVERITIES = ('safety', 'quality', 'velocity')
+# what became of one review finding: posted by the agent, then decided by a person or left undecided when the change
+# closed, or a change the agent could not review
+FINDING_VERDICTS = ('posted', 'accepted', 'rejected', 'ignored', 'not-reviewed')
 NOTE_CAP, SUBTAG_CAP = 140, 40
 NOT_A_PERSON = ('loop', 'peer', 'notification')
 SPAWN_FIELDS = ('worker', 'model', 'effort')
 FIELDS = ('parent', 'subject', 'cause', 'subtag', 'ask', 'by', 'source', 'risk', 'prior', 'fp', 'outcome', 'refs', 'min', 'note',
-          'usage', *SPAWN_FIELDS, 'what', 'severity')
+          'usage', *SPAWN_FIELDS, 'what', 'severity', 'verdict')
 SUBJECT = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}')
 SESSION_VAR = 'CLAUDE_CODE_SESSION_ID'
 
@@ -119,6 +124,8 @@ def emit_problem(ws, a):
         return '--worker, --model and --effort describe what a spawn opened, so they go on a spawn'
     if (a.ev == 'wrong') != (a.what is not None) or (a.ev == 'wrong') != (a.severity is not None):
         return '--what and --severity describe a wrong direction or action: a wrong needs both and nothing else takes them'
+    if (a.ev == 'finding') != (a.verdict is not None):
+        return '--verdict says what became of a review finding: a finding needs it and nothing else takes it'
     if a.ev == 'block' and a.cause in (None, 'untagged'):
         return f"a block needs --cause ({', '.join(c for c in CAUSES if c != 'untagged')}): a wait nobody can attribute is not counted"
     if a.ev == 'end':
@@ -285,7 +292,7 @@ def runbook_line(ws, sid):
         return None, None
     m = RUNBOOK_LINE.search(record.read_text(encoding='utf-8', errors='replace'))
     said = m.group(1).strip() if m else ''
-    paths = re.findall(r'runbooks/[\w./-]+\.md', said)
+    paths = re.findall(r'(?<![\w./-])(?:sessions/[\w.-]+/)?runbooks/[\w./-]+\.md', said)
     lost = [p for p in paths if '..' in p.split('/') or not (Path(ws) / p).is_file()]
     if lost:
         return (f'the "runbook:" line of {record.relative_to(ws)} names what is not a file here: {", ".join(lost)}. Write the '
@@ -295,6 +302,112 @@ def runbook_line(ws, sid):
     return None, (f'warning: {record.relative_to(ws)} has no "runbook:" line that says where this card\'s system facts went. '
                   'Write "runbook: <paths of the runbooks changed>" or "runbook: none learned" in its close-out'
                   + ('' if (Path(ws) / 'runbooks').is_dir() else ', or "runbook: left in <where>" since there is no runbooks folder'))
+
+
+SYSTEM_FILE = re.compile(r'\w[\w.-]*\.md')
+# a staged runbook fact file: anything bigger is not a card's notes
+STAGED_MAX = 64 * 1024
+
+
+def card_sid(ws, item, events=None):
+    events = load_events(ws)[0] if events is None else events
+    return next((e['sid'] for e in reversed(events) if e.get('ev') == 'start' and e.get('subject') == item), f'runbooks-{item}')
+
+
+def staged(ws, item):
+    """(name, text, why) for each entry of sessions/<item>/runbooks/. Every folder and file is opened without following a
+    link and checked on the open descriptor, so a still-running worker cannot swap in a file from outside between check
+    and read: a link, a hard link, anything but a regular file, or one over STAGED_MAX is refused and never read."""
+    if not item or '/' in item or item in ('.', '..'):
+        return []
+    folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds = []
+    try:
+        fds.append(os.open(Path(ws) / 'sessions', folder))
+        for part in (item, 'runbooks'):
+            fds.append(os.open(part, folder, dir_fd=fds[-1]))
+    except OSError:
+        for fd in fds:
+            os.close(fd)
+        return []
+    out = []
+    try:
+        for name in sorted(os.listdir(fds[-1])):
+            text, why = None, None
+            if not SYSTEM_FILE.fullmatch(name):
+                why = 'is not a system file: a promotion writes system facts to runbooks/systems/ only, never a flow'
+            else:
+                try:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1])
+                except OSError as e:
+                    why = ('is a link, and only a file the card wrote is promoted' if e.errno == errno.ELOOP
+                           else f'could not be opened ({e.strerror})')
+                else:
+                    try:
+                        st = os.fstat(fd)
+                        why = ('is not a regular file' if not stat.S_ISREG(st.st_mode) else
+                               'has more than one name (a hard link), so it may be a file from outside the card' if st.st_nlink != 1 else None)
+                        if not why:
+                            raw = os.read(fd, STAGED_MAX + 1)
+                            why = f'is larger than {STAGED_MAX} bytes' if len(raw) > STAGED_MAX else None
+                            text = None if why else raw.decode('utf-8', errors='replace')
+                    finally:
+                        os.close(fd)
+            out.append((name, text, why))
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return out
+
+
+def promote_runbooks(ws, item):
+    """Append the system facts a card staged in sessions/<item>/runbooks/<system>.md to runbooks/systems/, from outside
+    the worker's sandbox and only once the card's session has ended: under a dated heading, once, as a journal write in
+    the ledger. (promoted paths, refusals)"""
+    ws, promoted, refused = Path(ws), [], []
+    events = load_events(ws)[0]
+    sid = card_sid(ws, item, events)
+    if not any(e.get('ev') == 'end' and e.get('sid') == sid for e in events):
+        return promoted, refused
+    done = {e.get('note') for e in events if e.get('ev') == 'write'}
+    for name, text, why in staged(ws, item):
+        rel, target = f'sessions/{item}/runbooks/{name}', ws / 'runbooks' / 'systems' / name
+        if text is not None and (not text.strip() or f'runbook promotion: {rel} {sha(text)}' in done):
+            continue
+        # a worker may have read untrusted item text: what it stages may add facts, never steer how a runbook is trusted
+        why = why or (f"opens with front matter, and a promotion never changes a runbook's front matter" if text.lstrip().startswith('---') else
+                      f'names runbooks/systems/{name}, which does not exist, and a promotion never starts a runbook: first load writes a new one'
+                      if not target.is_file() else None)
+        if why:
+            refused.append(f'{rel} {why}')
+            told_once(ws, f'runbook refusal: {rel} {why}', f'{item}: a runbook fact was not promoted. {rel} {why}. It stays there for a person to judge.')
+            continue
+        day = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        new = target.read_text(encoding='utf-8').rstrip('\n') + f'\n\n## From {item} ({day})\n\n{text.strip()}\n'
+        try:
+            journal_write(ws, sid, f'runbooks/systems/{name}', new, extra={'note': f'runbook promotion: {rel} {sha(text)}', 'subject': item})
+        except OSError:
+            # a worker's own close runs in its sandbox, where the runbooks are not writable: the tick or the controller promotes
+            break
+        promoted.append(f'runbooks/systems/{name}')
+    return promoted, refused
+
+
+def told_once(ws, key, text):
+    """Tell a person through the ask slot, once per key. A store that cannot be read tells again rather than stay silent."""
+    f = state_dir(ws) / 'runbook-refusals.json'
+    try:
+        told = json.loads(f.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        told = {}
+    if not isinstance(told, dict) or key in told:
+        return
+    from run import slot_rows
+    note = state_dir(ws) / 'runbook-refusal.note'
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(text + '\n', encoding='utf-8')
+    if slot_rows(ws, 'ask', 'notify', str(note)) is not None:
+        f.write_text(json.dumps({**told, key: stamp()}), encoding='utf-8')
 
 
 def close_session(ws, a):
@@ -317,7 +430,9 @@ def close_session(ws, a):
         sys.exit(why)
     emit(ws, emit_args(sid=sid, kind=kind, ev='end', outcome=a.outcome, goal_met=a.goal_met, fp=a.fp, prior=a.prior, note=a.note))
     active_file(ws, a.session).unlink(missing_ok=True)
-    return f'closed {sid} ({a.outcome}).{tags}' + (f'\n{warn}' if warn else '')
+    promoted, refused = promote_runbooks(ws, subject) if card_done else ([], [])
+    said = [f'promoted {p}' for p in promoted] + [f'not promoted: {r}' for r in refused] + ([warn] if warn else [])
+    return f'closed {sid} ({a.outcome}).{tags}' + ''.join(f'\n{s}' for s in said)
 
 
 DATED_SUBJECT = re.compile(r'\d{4}-\d{2}-\d{2}-(.+)')
@@ -361,6 +476,11 @@ def report(ws, since=None, until=None):
         if dated:
             seen.setdefault(dated.group(1).casefold(), set()).add(e.get('sid'))
     repeats = [f"  {fp}: {len(sids)} sessions ({', '.join(sorted(map(str, sids)))})" for fp, sids in sorted(seen.items()) if len(sids) > 1]
+    verdicts = Counter(e.get('verdict') for e in events if e.get('ev') == 'finding')
+    if verdicts:
+        decided = verdicts['accepted'] + verdicts['rejected']
+        out.append(f"review findings: posted {verdicts['posted']}, accepted {verdicts['accepted']}, rejected {verdicts['rejected']}, "
+                   f"ignored {verdicts['ignored']}, not reviewed {verdicts['not-reviewed']}; people accepted {verdicts['accepted']} of the {decided} they decided")
     if repeats:
         out += [f'repeats, one failure class in more than one session ({DATA}):', *repeats]
     return out or ['no events']
@@ -483,6 +603,7 @@ def main(argv=None):
     e.add_argument('--effort', choices=EFFORTS)
     e.add_argument('--what', choices=WHATS)
     e.add_argument('--severity', choices=SEVERITIES)
+    e.add_argument('--verdict', choices=FINDING_VERDICTS)
     c.add_argument('--park', action='store_true', help='the session waits on a person: a block is written and no end')
     r.add_argument('--since', type=day_type)
     r.add_argument('--until', type=day_type)

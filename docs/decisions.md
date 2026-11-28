@@ -1639,3 +1639,26 @@ Known limits.
   stay in the record, where the person sees them, and a brief names them only once they are settled.
 - The name helper gives the skill one deterministic source. It cannot stop a model from reading other context; the
   skill text says not to.
+
+### 0.6.0 (2026-11-27): two parts that need nothing
+
+A workspace sets `core_version: 0.6.0`. Both parts are additions to the practice they were built from.
+
+| Item | Label | What it does |
+| --- | --- | --- |
+| Only the skills a mode or an agent calls as a step ship | owner decision 2026-11-28 | Each part ships a skill only when one of Trampo's modes or agents names it as a step: write-epic, write-task-description and write-acceptance-criteria in planning, with estimate-story-points, which all three call at their sizing step; reproduce-first, code-principles, watch-change and grill-me in practices. Goal prompts, handing off and adversarial plan review were built and then removed, since nothing called them |
+| watch-change and grill-me ship as mode steps | owner decision 2026-11-28 | watch-change is the card mode's step after a change whose failures only show over time; its examples and tests use only flags Linux and macOS share, and a test fails if a one-system flag comes back. grill-me is the epic run's step for testing a plan before its items are drafted. It is an original text written after the grilling skill by Matt Pocock (MIT licence), credited in `NOTICE` |
+| Planning and practices install without the core | new | The skills are habits and drafting aids that make sense in any project, so neither part has a `dependencies` key, a `kind:` or seeds, and neither calls the slot runner, which belongs to the core |
+| Planning skills produce drafts only | new | The proven skills were written against one team's tracker. A part that needs nothing cannot call a tracker slot, so each skill shows a draft and the caller creates the item after a person approves |
+| House style is a file the project names | new | The team's item types, point scale, planning window and markup were written into the proven skills. Here they sit in one file named in the project's CLAUDE.md or AGENTS.md, with a default shipped in the part, so a team changes a file instead of a skill. Calibration numbers and reference items from the proven team are left out |
+| Readiness stays in the epic run mode | new | `write-epic` does not run the readiness step; the run mode owns it |
+| Required steps in the modes | owner decision 2026-11-28 | Each kept skill is a step a mode or an agent calls, directly or through another kept skill, at the place the practice it was built from calls it: the card mode's premise check and bug slice, its fix choice and build briefs, triage's drafted items, card triage and the card agent's drafts, and readiness in an epic run. Each calling mode declares the part as a dependency. A workspace's own mode files are not rewritten on upgrade, so existing teams copy the lines in |
+
+Known limits.
+
+- The boundary rule (a part names no other part, no workspace path and no core file) is checked by a test over
+  words and paths. It cannot tell whether a skill's advice quietly assumes a workspace.
+- A test checks that every shipped skill is named as a step in a mode's skill or seeded mode file, or by a shipped
+  skill that is, and that each calling mode declares the part. It cannot check a team's own copied mode file, which the team may have changed.
+- Planning's size proposals depend on the team's own calibration. The default house style has none, so a team
+  that wants sizes it trusts adds its reference items to its own file.

@@ -134,6 +134,15 @@ class World(Case):
         self.assertEqual(self.call(self.ws, 'code-host', 'sim-merge', ref)[0]['state'], 'merged')
         self.assertEqual(self.call(self.ws, 'code-host', 'list'), [])
 
+    def test_a_change_request_names_its_head_commit_and_a_push_moves_it(self):
+        import slot_contract
+        self.assertIn('head', slot_contract.REVIEW)
+        ref = self.call(self.bot, 'code-host', 'open-review', 'w-1-export', self.draft('Add the export button\n\nbody\n'))[0]['review']
+        first = self.call(self.ws, 'code-host', 'list')[0]['head']
+        self.assertTrue(first)
+        self.call(self.bot, 'code-host', 'sim-push', ref)
+        self.assertNotEqual(self.call(self.ws, 'code-host', 'status', ref)[0]['head'], first)
+
     def test_alarms_checks_and_bounded_log_reads(self):
         self.call(self.ws, 'monitoring', 'sim-alarm', 'A-7', 'export', 'export', 'errors', 'over', 'the', 'limit')
         self.call(self.ws, 'monitoring', 'sim-check', 'export', 'health', 'failing', 'returns', '500')

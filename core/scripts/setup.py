@@ -77,15 +77,36 @@ def installed_parts():
     return parts
 
 
+def lacking(names):
+    """The plugins these need that this machine lacks: each name, then every dependency an installed part's manifest
+    declares, and theirs. The core is the one running."""
+    parts, seen, todo = installed_parts(), [], list(names)
+    while todo:
+        name = todo.pop(0)
+        if name in seen or name == 'trampo-core':
+            continue
+        seen.append(name)
+        try:
+            todo += [d for d in json.loads((parts[name] / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8')).get('dependencies', [])
+                     if isinstance(d, str)]
+        except (KeyError, OSError, ValueError):
+            pass
+    return [n for n in seen if n not in parts]
+
+
+def install_line(missing):
+    return 'Install ' + ' and '.join(f'`claude plugin install {p}@trampo`' for p in missing) + ', start a new session and run setup again'
+
+
 def lite(a):
     extra = sorted(k for k in a if k not in LITE_ASKS)
     if extra:
         raise Refused(f"lite takes only the team, the approver and the code repositories, not {', '.join(extra)}: run the full "
                       'interview to choose those')
-    missing = [p for p in LITE_PARTS if p not in installed_parts()]
+    missing = lacking(LITE_PARTS)
     if missing:
-        raise Refused('lite needs the card mode and the runbooks part, and this machine lacks ' + ', '.join(missing) + '. Install '
-                      + ' and '.join(f'`claude plugin install {p}@trampo`' for p in missing) + ', start a new session and run setup again')
+        raise Refused('lite needs the card mode, the runbooks part and the parts they declare, and this machine lacks '
+                      + ', '.join(missing) + '. ' + install_line(missing))
     away = [r for r in common.listed(a, 'repositories') if not (os.path.isabs(str(r)) and Path(str(r)).is_dir())]
     if away:
         raise Refused(f'{shown(str(away[0]), 120)} is not a folder on this machine: lite names each code repository by the full path '
@@ -107,6 +128,10 @@ def answers_of(path):
         a[key] = common.listed(a, key)
     for key in ('gated_commands', 'backstops'):
         a[key] = a[key] if isinstance(a.get(key), dict) else {}
+    chosen = [f'trampo-mode-{m}' for m in a['modes'] if f'trampo-mode-{m}' in installed_parts()]
+    missing = lacking(chosen)
+    if missing:
+        raise Refused(f"the chosen modes need {', '.join(missing)}, and this machine lacks them. " + install_line(missing))
     if a['storage'] not in ('git', 'files'):
         raise Refused(f"storage is git or files, not {shown(a['storage'], 30)!r}")
     if not a.get('team') or not a['approvers']:

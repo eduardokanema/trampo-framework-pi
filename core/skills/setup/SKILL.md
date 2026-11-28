@@ -13,8 +13,9 @@ Run in the folder that will become the workspace. Refuse if `workspace.yaml` alr
 Ask first: **lite** (one person working alone, the card mode with runbooks) or **full** (a team, or any other choice
 of modes: the interview in section 1). Recommend lite for one person who wants to start today, full for a team.
 
-Lite needs the card mode and the runbooks part installed; the build refuses without them and names the install
-command. Lite asks three questions, one at a time:
+Lite needs the card mode, the runbooks part and every part their manifests declare (planning and practices) installed;
+the build refuses without them and names the install command for each one missing. A full setup that chooses a mode is
+refused the same way while a part that mode declares is missing. Lite asks three questions, one at a time:
 
 1. **Team or workspace name**, and one line on what the work is. You may suggest only what `SETUP . name`
    prints, the folder's own name, or no name at all: never from the account, email, connector, environment or anything

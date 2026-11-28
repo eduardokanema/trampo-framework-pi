@@ -310,7 +310,8 @@ def sandbox(ws, item, tree):
     ok, gitdir = common.git(tree, 'rev-parse', '--path-format=absolute', '--git-dir')
     ok2, shared = common.git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     git_paths = [gitdir, *(f'{shared}/{d}' for d in ('objects', 'refs', 'logs'))] if ok and ok2 else []
-    # A worker opens its own session and files under it: the ledger and the sitting's state, never the records a yes is read from
+    # A worker opens its own session and files under it: the ledger and the sitting's state, never the records a yes is read
+    # from, and never the runbooks every later session reads (its close-out stages facts in its session for promotion)
     state = common.state_dir(ws)
     return {'enabled': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False,
             'filesystem': {'allowWrite': [str(tree), str(ws / 'sessions' / item), *git_paths, str(ws / 'telemetry' / 'events'), str(state)],
@@ -407,6 +408,8 @@ def confirm(run, item):
     qa = event.qa_problem(run.ws, item)
     if qa:
         lacks.append(qa.split('. ')[0])
+    else:
+        event.promote_runbooks(run.ws, item)
     report = run.ws / 'sessions' / item / 'report.md'
     said = report.read_text(encoding='utf-8') if report.is_file() else ''
     if not said.strip():

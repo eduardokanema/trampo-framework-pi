@@ -75,7 +75,7 @@ Where the team's code is reviewed and built.
 
 | Call | Does | Prints |
 | --- | --- | --- |
-| `code-host list` | lists the open review requests, for a run's sweep | a row per request: `review`, `branch`, `state`, `author`, `approvals`, `checks` (name to state), `open_findings`, `behind` (commits behind its base) |
+| `code-host list` | lists the open review requests, for a run's sweep | a row per request: `review`, `branch`, `state`, `author`, `approvals`, `checks` (name to state), `open_findings`, `behind` (commits behind its base), `head` (the full id of the change's head commit, which moves with every push; the review agent reviews again when it moves) |
 | `code-host status <ref>` | reads the build and review state of a branch or a review request | the row |
 | `code-host findings <review>` | reads the review's comments and open tasks | a row per finding: `id`, `by`, `state`, `severity`, `text` |
 | `code-host open-review <branch> <file>` | opens a review request, the file's first line its title | `review` |
@@ -109,7 +109,7 @@ keeps its own world under `.trampo/mock`. Who is acting is the git user name of 
 
 Its verbs that start with `sim-` are outside the contract. They are the hands of the people and systems a
 simulation stands in for: `ask sim-answer <key> <words>` (a person answers in the chat; the record's `by` is that
-clone's git user name), `ask sim-open`, `ask sim-notes`, `code-host sim-check`, `sim-behind`, `sim-rule`,
+clone's git user name), `ask sim-open`, `ask sim-notes`, `code-host sim-check`, `sim-behind`, `sim-push` (a new head commit), `sim-rule`,
 `sim-approve` and `sim-merge` (a build finishes, a reviewer approves, a person merges, under a branch rule that
 counts approvals, wants every check passed and no open blocker, and refuses the names listed as agents),
 `monitoring sim-alarm`, `sim-clear`, `sim-check` and `sim-log`. A real adapter has none of them, and a mode never

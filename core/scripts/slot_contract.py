@@ -18,7 +18,7 @@ from pathlib import Path
 
 SLOTS = ('tracker', 'ask', 'code-host', 'monitoring')
 ITEM = ('id', 'state', 'assignee', 'title', 'needs')
-REVIEW = ('review', 'branch', 'state', 'author', 'approvals', 'checks', 'open_findings', 'behind')
+REVIEW = ('review', 'branch', 'state', 'author', 'approvals', 'checks', 'open_findings', 'behind', 'head')
 ASK_RECORD = {'ask': ('key', 'subject', 'options', 'at'), 'answer': ('key', 'id', 'by', 'text', 'at'), 'withdrawn': ('key', 'at')}
 
 

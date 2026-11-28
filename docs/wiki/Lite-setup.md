@@ -1,8 +1,8 @@
 # Lite setup: map your first project
 
 This is where Trampo starts: one person, usually the tech lead, maps how the team works on one project (its
-systems, steps and checks) and runs a first piece of work through it. The lite version is the core, the card mode
-and the runbooks part. When it works for you, the rest of the team
+systems, steps and checks) and runs a first piece of work through it. The lite version is the core, the card mode,
+the runbooks part, and the planning and practices parts the card mode calls. When it works for you, the rest of the team
 [joins the workspace](Adopting-it.md#joining-a-workspace-that-is-already-set-up).
 
 This path was run end to end on a demo booking app on 2026-11-25.
@@ -27,6 +27,8 @@ You need Python 3 (tested on 3.12), a recent git and Claude Code. In a terminal:
 claude plugin marketplace add trampo-framework/trampo
 claude plugin install trampo-core@trampo
 claude plugin install trampo-mode-card@trampo
+claude plugin install trampo-planning@trampo
+claude plugin install trampo-practices@trampo
 claude plugin install trampo-runbooks@trampo
 ```
 

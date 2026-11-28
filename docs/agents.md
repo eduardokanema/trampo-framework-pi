@@ -31,26 +31,27 @@ Each is done once per machine by the person whose machine it is, at their own te
 
 After typing a printed start command, run `run.py state`: an item reads "start command printed, no worker session has opened for it" until the worker has opened its session. If it stays that way, look at the runtime's own list of background sessions for the prompt that stopped it.
 
-What a worker loads: the core plugin, named in the printed command by its folder, so its hooks load whether or not the plugin is installed for that session. The worker may write its own ledger and sitting state in the workspace, never the records an answer is read from.
+What a worker loads: the core plugin, named in the printed command by its folder, so its hooks load whether or not the plugin is installed for that session. The worker may write its own ledger and sitting state in the workspace, never the records an answer is read from and never the runbooks: its close-out stages system facts in `sessions/<item>/runbooks/<system>.md`, and, once the card's session has ended, a step outside the sandbox (the card agent's tick at ready for release, or the controller's `run.py confirm` once QA passed) appends them to `runbooks/systems/` under a dated heading and records each in the ledger. Each staged file is opened without following a link and must be a regular file with one name and at most 64 KB; that, flows, front matter and new runbooks are refused and told to a person once.
 
 Also: the sandbox and flags in the printed command, the hooks only if the plugin is enabled for its session, and the gate hook applies in its worktree through the binding dispatch writes. `run.py state` says per worker whether the gate hook was seen. Sub-agents a worker starts are not known to load hooks.
 
 ## 4. The card agent
 
 1. In its own clone, set the git user name to the agent's name. That is the identity the tracker and the grants see.
-2. Write `agents/<name>.yaml` (kind, assignee, cap, interval, launch) and a `launch` program that starts one worker for an item. These are control files: an approver says yes to them, naming `agents/` with its slash or the file's path ("Yes, change agents/card.yaml"). The word "agents" alone does not count.
+2. Write `agents/<name>.yaml` (kind, assignee, cap, interval, launch, stop), a `launch` program that starts one worker for an item, and a `stop` program that ends the worker on an item (same arguments). The tick runs `stop` only for an item it launched itself, by its record in `.trampo/agents/`, which no worker's sandbox may write, when that item is reassigned away from the agent; with no `stop` program, or one that fails, it tells a person once that the worker may be still running. These are control files: an approver says yes to them, naming `agents/` with its slash or the file's path ("Yes, change agents/card.yaml"). The word "agents" alone does not count.
 3. Assign an item to the agent (`tracker assign <id> <agent>`). With the agents mode's gates in place this waits for an approver's yes, as creating an item does. Run `python3 core/scripts/agent.py --ws . tick <name>`: it claims the item, starts the worker, and writes one word when idle.
-4. When a worker has asked a person something and cannot go on, it says so with `python3 core/scripts/agent.py --ws . wait <name> <item> <key>`, where the key is the one its question was asked under. The item stays the agent's and still counts in its cap: an agent with a cap of 1 holds that one item and claims no other. Only a reply from someone on the approver list ends the wait and starts the worker again. Anyone else's reply is noted in the tick's output and the wait stays. A session cannot edit the agent's state files by hand: the pool and the waits change only through `agent.py`.
+4. When a worker has asked a person something and cannot go on, it says so with `python3 core/scripts/agent.py --ws . wait <name> <item> <key>`, where the key is the one its question was asked under. The item stays the agent's and still counts in its cap: an agent with a cap of 1 holds that one item and claims no other. Only a reply from someone on the approver list ends the wait and starts the worker again. Anyone else's reply is noted in the tick's output and the wait stays. A reply that asks back (one holding a question mark) is not an answer: the wait stays, and the tick says it in its output and tells a person once. A session cannot edit the agent's state files by hand: the pool and the waits change only through `agent.py`.
 5. Install the timer (below). Pause with `agent.py pause <name>`, resume with `resume`.
 
 ### An example launch program and worker prompt
 
-The tick runs the `launch` program from the workspace folder with one argument, the item's id, no input, and a limit of two minutes. Exit 0 means a worker started. It only starts the worker and returns; it does not wait for it.
+The tick runs the `launch` program from the workspace folder with two arguments, `--` and the item's id, no input, and a limit of two minutes. An id that could read as an option or a path (a leading `-`, a `/`, a space) is never passed: the item is left alone and a person is told once. Exit 0 means a worker started. It only starts the worker and returns; it does not wait for it.
 
 ```sh
 #!/bin/sh
 # agents/launch-<name>.sh ITEM: start one background worker for the item and return
 set -eu
+[ "$1" = -- ] && shift
 item=$1
 ws=$(cd "$(dirname "$0")/.." && pwd)
 prompt="$ws/agents/worker-prompt.md"
@@ -87,9 +88,34 @@ The scripts read five words from the tracker slot, exactly as written: `open`, `
 
 ## 5. The monitors
 
-Write `agents/<name>.yaml` with `kind: monitor` and `watches:`, or `kind: release` with `systems:`. Install a timer for `agent.py monitor <name>` or `agent.py release <name>`.
+Write `agents/<name>.yaml` with `kind: monitor` and `watches:`, or `kind: release` with `systems:`. Install a timer for `agent.py run <name>`. A monitor can watch the review agent as it watches the card agent.
 
-To try a monitor without telling anyone, add `--dry-run`: `agent.py --ws . monitor <name> --dry-run` prints each notice as `would tell: ...`, posts nothing through the ask slot, writes no record and shares nothing. The card agent's tick has no trial form, since a tick claims items and starts workers.
+To try a monitor without telling anyone, add `--dry-run`: `agent.py --ws . monitor <name> --dry-run` prints each notice as `would tell: ...`, posts nothing through the ask slot, writes no record and shares nothing. The card agent's and the review agent's ticks have no trial form, since a tick starts workers.
+
+## 6. The review agent
+
+Start its definition with `agent.py --ws . new <name> review`: `assignee:` (the name the code host shows on the agent's comments), `cap`, `interval`, `review_minutes` (60), `intake_hours` (2), `max_comments` (20) and `launch:`, a program that starts one review worker for a change request (its argument is the review reference). Install a timer for `agent.py run <name>`. Give the agent's code-host account permission to comment and nothing more: no approve, no merge, no push.
+
+Each tick lists the open change requests through the code-host slot and starts a worker for each one the agent has not reviewed, never its own. The worker follows the `review-agent` skill: it reviews with `mode-review`, writes one findings file and posts nothing, then runs `agent.py --ws . reviewed <name> <review> --findings <file> --worktree <dir> --diff <file>`, or `agent.py --ws . not-reviewed <name> <review> <why>`. The tick's code applies the evidence rules, drops a repeat of an open finding or of one a person rejected on unchanged code, applies the team's suppressions (`memory/review/suppressions.md`, never to a security finding), then posts a summary (never an approval) and what passed. A findings file it cannot read is "not reviewed". A change it could not review gets "Not reviewed ... This is not a pass" on the change and is tried again a day later.
+
+People decide a finding by replying on the change with `accept <finding id>` or `reject <finding id>: <why>` (`correct` and `overrule` count as reject); a finding a person resolves without a word counts as accepted. Each finding and each decision is a `finding` line in the ledger, and `event.py stats` prints the counts and how many of the decided findings people accepted. A finding still undecided when the change closes is counted `ignored`. A rejected BLOCKER is told to a person. A rejection becomes a candidate in `memory/review/lessons.md`, with the person's reason and no account name. A person accepts it, by rewriting it as a standard in the review category, or declines it; the agent never does either.
+
+A change is reviewed once per head commit: the code-host slot's `list` and `status` rows carry `head`, and a push that moves it gets a fresh review. An adapter that returns no `head` cannot show a push, so after the first review the agent says once on the change that later pushes cannot be re-reviewed and tells a person through the ask slot; fix the adapter.
+
+Guards, each told to a person through the ask slot: more than `max_comments` of the agent's comments on one change pauses the agent until a person resumes it; a change whose head waits past `intake_hours` for a free worker is told once per head.
+
+## The agent contract
+
+Every unattended agent goes through the same foundation in `core/scripts/agent.py`, so a new one (the security agent next) starts from it instead of copying another agent.
+
+- **A definition.** `agents/<name>.yaml` names its `kind` and the fields that kind takes. `agent.py --ws . new <name> <kind>` writes one with the defaults. It is a control file: an approver says yes to it.
+- **One command for the timer.** `agent.py --ws . run <name>` runs the tick of the definition's kind, under `agent-loop.sh`'s lock, so two ticks never overlap.
+- **A tick is deterministic code.** It opens with `begin` (the definition, the beat the agents monitor reads, the pause a person set, and a check of its state files: one that cannot be read ends the tick as `damaged`, touching no state and telling a person once, until a person repairs or removes it), starts workers through `start` (the definition's `launch` program, one unit each, under `cap`), shares its state through `share` (one commit when something changed), and ends with `finish` (one word when nothing happened). Every judgement is in the worker it starts.
+- **A person is told, never left to notice.** `tell` sends through the ask slot at most once per subject in a window. Anything the agent could not do (a slot that did not answer, a worker that did not start or report, missing data) is said, with "This is not a pass": silence never approves.
+- **It records.** `ledger` writes the session ledger; `candidate` adds a memory entry through the write rules (the journal on a shared folder, a commit on git) that a person accepts or declines. An agent never accepts its own lesson.
+- **It never** approves, merges, releases, creates a tracker item on its own call, reads production, or holds an approver role: its account lacks the credential, which is the backstop.
+- **Security, then quality, then velocity.** A security finding or alarm is never dropped, downgraded or delayed to save time or noise.
+- **A new kind** is a module in `core/scripts/` with `tick(ws, name, now)` and `FIELDS` (the definition's fields with defaults), named in `agent.py`'s `KINDS`, plus a skill under `modules/mode-agents/skills/` for its worker. `review_agent.py` is the worked example.
 
 ## Installing the timer
 

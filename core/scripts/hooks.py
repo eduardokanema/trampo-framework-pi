@@ -26,7 +26,7 @@ DECLARES = re.compile(r'(?<!\w)TRAMPO_USER\s*=')
 DECLARED_FILES = ['trampo/user', 'trampo/areas', 'trampo/bound']
 GIT_CONFIG_FILES = [r'\.git/config', r'\.gitconfig', r'\.config/git/config']
 ASK_FILE = re.compile(r'state/ask/([\w.-]+)')
-AGENT_STATE = r'(?:state/agent-[\w.-]+|sessions/agents/[\w.-]+)'
+AGENT_STATE = r'(?:state/agent-[\w.-]+|\.trampo/agents/[\w.-]+|sessions/agents/[\w.-]+)'
 LEDGER_FILE = r'''telemetry/events/[^\s;&|<>"']*\.jsonl'''
 PROPOSAL = re.compile(r'proposals/([\w.-]+)\.md')
 SETS_HOME = re.compile(r'(?<!\w)(?:home|claude_config_dir)\b[\]\s]*=(?!=)')
@@ -110,7 +110,8 @@ def records_why(ws, cmd, path):
         return ('the ask-a-person records are written only by the team\'s bridge adapter: an answer a session could write '
                 'would be a yes it gave itself. Read them, never write them')
     state = common.state_dir(ws)
-    if (path and ((inside(path, state) and Path(path).name.startswith('agent-')) or inside(path, Path(ws) / 'sessions' / 'agents'))) \
+    if (path and ((inside(path, state) and Path(path).name.startswith('agent-')) or inside(path, state.parent / 'agents')
+                  or inside(path, Path(ws) / 'sessions' / 'agents'))) \
             or (cmd and shellread.shell_write(cmd, [AGENT_STATE], raw=True)):
         return ('an unattended agent\'s state is written only by its own tick and by agent.py: a worker that must wait '
                 'says so with agent.py wait <agent> <item> <question key>')

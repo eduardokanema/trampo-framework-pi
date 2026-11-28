@@ -69,6 +69,9 @@ flowchart TD
   monitor -->|"one finding per tick"| ask
   release["Release monitor"] -->|"reads checks"| monitoring["monitoring slot"]
   release -->|"posts only a fail"| ask
+  reviewer["Review agent tick"] -->|"lists changes, comments"| codehost["code-host slot"]
+  reviewer -->|"accepted, rejected"| ledger["Ledger"]
+  reviewer -->|"a person's correction"| lessons["Candidate lesson<br/>memory/review/lessons.md"]
 ```
 
 The agents:
@@ -77,6 +80,7 @@ The agents:
 | --- | --- | --- |
 | Card agent | works `open` and `in progress` items assigned to it, with the card mode's rules | merge, approve, release, create an item, or move an item to `done`. It stops at `ready for release` |
 | Agents monitor | checks each watched agent is alive, moving, tidy and unpaused. Posts one finding per tick, the highest it has not posted in the last day. Each finding is posted at most once a day | edit an agent's definition on its own |
+| Review agent | reviews each open change request with the review mode's rules and the team's accepted standards, one worker per change. Says "not reviewed" on a change it could not review. Writes each finding and each person's accept or reject to the ledger, and keeps a rejection as a candidate lesson. A security finding is never downgraded or dropped to save time | approve, merge, push to a change, resolve a finding, accept a lesson, or stay silent about a change it did not review |
 | Release monitor | after an item is done, reads the checks of the listed systems and records a verdict. No checks reported counts as failing | post anything but a failing verdict |
 | Card triage | drafts small items and shows the drafts | create an item without a recorded approval |
 
@@ -94,15 +98,28 @@ Setting up the card agent:
    `sync.py` itself only when the agent's state changed, and once an hour for its beat. An idle tick in between
    does not, so without the timer a new or changed definition can wait up to an hour.
 
-For a monitor, write `agents/<name>.yaml` with `kind: monitor` and `watches:`, or `kind: release` with `systems:`.
-To try one without telling anyone, add `--dry-run`: `agent.py --ws . monitor <name> --dry-run`. The card agent's
-tick has no trial form.
+For a monitor, write `agents/<name>.yaml` with `kind: monitor` and `watches:`, or `kind: release` with `systems:`. For the review agent, `agent.py new <name> review` and a `launch` program that starts one review worker per change request; `docs/agents.md` section 6 has the rest. Every agent's timer runs `agent.py run <name>`.
+To try one without telling anyone, add `--dry-run`: `agent.py --ws . monitor <name> --dry-run`. The card agent's and
+the review agent's ticks have no trial form.
+
+Every agent is built on one foundation, so a new one starts from it rather than from a copy of another
+(`docs/agents.md`, "The agent contract"):
+
+- a definition, `agents/<name>.yaml`, started with `agent.py new <name> <kind>` and approved like any control file
+- a deterministic tick, `agent.py run <name>`, that opens with the beat and the pause, starts workers under a cap,
+  shares its state and leaves one word when idle
+- one way to tell a person, at most once per subject, and "not a pass" said whenever it could not do its job
+- the ledger and candidate lessons through the write rules; a person accepts a lesson, never the agent
+- security, then quality, then velocity
+- a new kind: a module with `tick` and `FIELDS`, named in `KINDS`, and a skill for its worker. The review agent is the
+  first one built this way
 
 What a person still does with unattended agents:
 
 - approves each agent definition, launch program and worker prompt, and every later change to them
 - approves creating an item and assigning one to an agent
-- answers what a waiting worker asked. Only a reply from someone on the approver list ends the wait
+- answers what a waiting worker asked. Only an answer from someone on the approver list ends the wait; a question back keeps it
+- accepts or rejects the review agent's findings on the change, and accepts or declines each candidate lesson
 - releases. The card agent leaves `ready for release` for a person
 - installs and keeps the timer
 

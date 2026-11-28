@@ -46,6 +46,7 @@
         "end",
         "usage",
         "wrong",
+        "finding",
         "approve",
         "write",
         "remove"
@@ -200,6 +201,16 @@
         "action"
       ],
       "description": "on a wrong"
+    },
+    "verdict": {
+      "enum": [
+        "posted",
+        "accepted",
+        "rejected",
+        "ignored",
+        "not-reviewed"
+      ],
+      "description": "on a finding: the review agent posted it, a person accepted or rejected it, the change closed with it undecided (ignored), or the agent could not review the change"
     },
     "severity": {
       "enum": [

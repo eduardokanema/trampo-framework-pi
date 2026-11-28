@@ -12,6 +12,14 @@ means "optional, or needed for one feature only".
 flowchart TD
   core["core"]
   runbooks["runbooks"] --> core
+  planning["planning"]
+  practices["practices"]
+  card --> planning
+  card --> practices
+  triage --> planning
+  run --> planning
+  run --> practices
+  agents --> planning
   adhoc["mode-adhoc"] --> core
   card["mode-card"] --> core
   triage["mode-triage"] --> core
@@ -33,18 +41,20 @@ The diagram leaves out some arrows to stay readable. The table is complete.
 | --- | --- | --- | --- |
 | core | `trampo-core` | nothing | rules, hooks, protocols, setup, session, the health check, the slot runner and the mock adapters |
 | runbooks | `trampo-runbooks` | core | system and flow runbooks, the first load from code, replay. No slot, no other mode |
+| planning | `trampo-planning` | nothing | write-epic, write-task-description and write-acceptance-criteria, each sized by estimate-story-points: drafts of an epic and its items, a task or bug description, acceptance criteria and a size. Never calls a tracker |
+| practices | `trampo-practices` | nothing | reproduce-first, code-principles, watch-change and grill-me |
 | mode-adhoc | `trampo-mode-adhoc` | core | a session with a record, for work that is not a card or a triage |
-| mode-card | `trampo-mode-card` | core, tracker slot, code-host slot to open and read the review | one work item from intake to done |
-| mode-triage | `trampo-mode-triage` | core, monitoring slot optional | alarms and notices, and the support week |
+| mode-card | `trampo-mode-card` | core, planning, practices, tracker slot, code-host slot to open and read the review | one work item from intake to done |
+| mode-triage | `trampo-mode-triage` | core, planning, monitoring slot optional | alarms and notices, and the support week |
 | mode-review | `trampo-mode-review` | core, code-host slot | one change request reviewed read-only, with evidence rules checked in code |
-| mode-run | `trampo-mode-run` | core, tracker, ask and code-host slots, mode-card | the controller and the readiness step |
-| mode-agents | `trampo-mode-agents` | core, tracker, ask and code-host slots, monitoring for the release monitor, mode-card for the worker. The agent code calls only tracker and ask: the code-host slot is used by the card worker | card agent, agents monitor, release monitor, card triage |
+| mode-run | `trampo-mode-run` | core, planning, practices, tracker, ask and code-host slots, mode-card | the controller and the readiness step |
+| mode-agents | `trampo-mode-agents` | core, planning, tracker, ask and code-host slots, monitoring for the release monitor, mode-card for the card worker, mode-review for the review worker. The review agent's tick lists changes and comments through the code-host slot | card agent, review agent, agents monitor, release monitor, card triage |
 
 Setup copies a stub into each slot. The stub answers exit status `3` to every verb, and the assistant then asks
 the person to do the step and tell it the result. A team that chose the mock at setup can run a part against the
 mock instead. A part never reaches an outside system except through a slot. See [Slots and adapters](Slots-and-adapters.md).
 
-Every part has the same version as the core.
+Every part has the same version as the core. Planning and practices need nothing: install either one without the core. They ship only skills a mode calls as a step, so the modes in the diagram that point to them need them.
 
 ## Take only this
 
@@ -93,6 +103,8 @@ claude plugin install trampo-core@trampo
 claude plugin install trampo-mode-adhoc@trampo
 claude plugin install trampo-mode-card@trampo
 claude plugin install trampo-mode-triage@trampo
+claude plugin install trampo-planning@trampo
+claude plugin install trampo-practices@trampo
 ```
 
 Run `/trampo-core:setup`, then `/trampo-mode-adhoc:adhoc`, `/trampo-mode-card:card` or
@@ -100,6 +112,20 @@ Run `/trampo-core:setup`, then `/trampo-mode-adhoc:adhoc`, `/trampo-mode-card:ca
 the person to do the step and tell it the result, unless the team chose the mock at setup. The card mode also
 uses the code-host slot to open and read a review. The review mode
 (`trampo-mode-review`) installs the same way and needs the code-host slot.
+
+### Recipe 4: planning or practices alone
+
+Neither part needs the core, a slot or a mode. Install one into any project.
+
+```bash
+claude plugin marketplace add trampo-framework/trampo
+claude plugin install trampo-planning@trampo
+claude plugin install trampo-practices@trampo
+```
+
+Planning drafts work items and shows them; creating one in a tracker is a person's step. Its house style (item types,
+point scale, markup) is a file the project's CLAUDE.md or AGENTS.md names, with a default shipped in the part. More in
+`modules/planning/README.md` and `modules/practices/README.md`.
 
 ## What a mode is
 

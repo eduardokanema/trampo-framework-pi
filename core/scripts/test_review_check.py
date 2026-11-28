@@ -68,5 +68,36 @@ class Rules(unittest.TestCase):
         self.assertEqual(got, ['over the cap', 'KEEP', 'KEEP'])
 
 
+    def test_a_security_finding_is_posted_over_the_cap_and_never_traded_for_time(self):
+        got = self.verdict(finding(severity='BLOCKER'), finding(severity='MINOR', category='security'), finding(severity='MAJOR'), cap=1)
+        self.assertEqual(got, ['KEEP', 'KEEP', 'over the cap'])
+
+    def test_a_duplicate_of_an_open_finding_is_dropped(self):
+        open_one = [{'open': True, 'path': 'app.py', 'line': 13, 'category': 'correctness'}]
+        self.assertIn('duplicates an open finding', self.verdict(finding(), comments=open_one)[0])
+        self.assertEqual(self.verdict(finding(category='data-loss'), comments=open_one)[0], 'KEEP')
+        far = [{'open': True, 'path': 'app.py', 'line': 15, 'category': 'correctness'}]
+        self.assertEqual(self.verdict(finding(), comments=far)[0], 'KEEP')
+
+    def test_a_suppression_drops_or_downgrades_a_class_but_never_a_security_finding(self):
+        rules = review_check.suppressions(SUPPRESSIONS)
+        self.assertEqual([r['id'] for r in rules], ['S1', 'S2'])
+        rows, post = review_check.check({'findings': [finding(title='Lockfile names an unreleased version', path='app.py'),
+                                                      finding(title='Handler not wired yet'),
+                                                      finding(title='Token not wired to the check', category='security', severity='BLOCKER')]},
+                                        self.tree, DIFF, (), 12, rules)
+        self.assertIn('suppressed by S1', rows[0][2])
+        self.assertEqual((rows[1][2], rows[1][1]['severity']), ('KEEP', 'MINOR'))
+        self.assertEqual((rows[2][2], rows[2][1]['severity']), ('KEEP', 'BLOCKER'))
+
+
+SUPPRESSIONS = """# Suppressions
+
+| id | action | category | path | title | reason |
+| --- | --- | --- | --- | --- | --- |
+| S1 | suppress | correctness | *.py | unreleased\\|nonexistent | rejected every time it was raised |
+| S2 | downgrade:MINOR | * | * | not wired | staged work is normal |
+"""
+
 if __name__ == '__main__':
     unittest.main()

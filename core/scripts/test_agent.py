@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import testenv  # noqa: E402
 import agent  # noqa: E402
+import review_agent  # noqa: E402
 import common  # noqa: E402
 import hooks  # noqa: E402
 import doctor  # noqa: E402
@@ -32,7 +33,7 @@ class World(unittest.TestCase):
         self.bot = mocked(testenv.workspace(top / 'bot', who='Tin Agent', extra=self.bot_extra), home)
         self.watch = mocked(testenv.workspace(top / 'watch', who='Mon Agent'), home)
         (self.bot / 'agents').mkdir()
-        (self.bot / 'agents/launch.sh').write_text(f'#!/bin/sh\necho "$1" >> {top}/launched\n')
+        (self.bot / 'agents/launch.sh').write_text(f'#!/bin/sh\n[ "$1" = -- ] && shift\necho "$1" >> {top}/launched\n')
         (self.bot / 'agents/launch.sh').chmod(0o755)
         (self.bot / 'agents/card-agent.yaml').write_text('kind: card\nassignee: Tin Agent\ncap: 2\ninterval: 15\nlaunch: agents/launch.sh\n')
         (self.watch / 'agents').mkdir()
@@ -86,6 +87,93 @@ class CardAgent(World):
         agent.main(['--ws', str(self.bot), 'resume', 'card-agent'])
         self.assertEqual(self.tick(), 'launched')
 
+    def test_at_ready_for_release_the_tick_promotes_the_staged_system_facts_and_tells_a_refusal_once(self):
+        item = self.items[0]
+        (self.bot / 'runbooks/systems').mkdir(parents=True)
+        target = self.bot / 'runbooks/systems/billing.md'
+        target.write_text('# billing\n')
+        staged = self.bot / 'sessions' / item / 'runbooks'
+        (staged / 'flows').mkdir(parents=True)
+        (staged / 'billing.md').write_text('- Sign-in now asks for a code (observed)\n')
+        (staged / 'flows/checkout.md').write_text('- step 3 moved\n')
+        run.slot_rows(self.lead, 'tracker', 'move', item, 'ready for release')
+        common.append(self.bot, 'w1', {'kind': 'card', 'ev': 'start', 'subject': item})
+        self.tick()
+        self.assertNotIn('Sign-in', target.read_text())
+        common.append(self.bot, 'w1', {'kind': 'card', 'ev': 'end', 'outcome': 'done'})
+        self.tick()
+        self.tick()
+        self.assertEqual(target.read_text().count('Sign-in now asks for a code (observed)'), 1)
+        self.assertTrue(common.git(self.bot, 'log', '--oneline', '--', 'runbooks/systems/billing.md')[1])
+        notes = [n['text'] for n in run.slot_rows(self.lead, 'ask', 'sim-notes')]
+        self.assertEqual(len([n for n in notes if 'runbooks/flows' in n]), 1)
+
+    def test_a_reassigned_items_worker_is_stopped_and_with_no_stop_program_a_person_is_told_once(self):
+        first, second = self.items[:2]
+        stopped = Path(self.tmp.name) / 'stopped'
+        (self.bot / 'agents/stop.sh').write_text(f'#!/bin/sh\n[ "$1" = -- ] && shift\necho "$1" >> {stopped}\n')
+        (self.bot / 'agents/stop.sh').chmod(0o755)
+        yaml = self.bot / 'agents/card-agent.yaml'
+        yaml.write_text(yaml.read_text() + 'stop: agents/stop.sh\n')
+        self.tick()
+        run.slot_rows(self.lead, 'tracker', 'assign', first, 'Robin Vale')
+        word, notes = agent.tick(self.bot, 'card-agent')
+        self.assertEqual(stopped.read_text().split(), [first])
+        self.assertIn(f'{first}: reassigned, its worker was stopped', notes)
+        with self.assertRaises(SystemExit):
+            agent.wait(self.bot, 'card-agent', first, 'any-key')
+        yaml.write_text(yaml.read_text().replace('stop: agents/stop.sh\n', ''))
+        run.slot_rows(self.lead, 'tracker', 'assign', second, 'Robin Vale')
+        self.tick()
+        self.tick()
+        told = [n['text'] for n in run.slot_rows(self.lead, 'ask', 'sim-notes') if second in n['text']]
+        self.assertEqual(len(told), 1)
+        self.assertIn('still running', told[0])
+
+    def test_only_an_item_this_agent_launched_reaches_its_stop_program_after_a_double_dash(self):
+        first, _, other = self.items
+        stopped = Path(self.tmp.name) / 'stopped'
+        (self.bot / 'agents/stop.sh').write_text(f'#!/bin/sh\necho "$@" >> {stopped}\n')
+        (self.bot / 'agents/stop.sh').chmod(0o755)
+        yaml = self.bot / 'agents/card-agent.yaml'
+        yaml.write_text(yaml.read_text() + 'stop: agents/stop.sh\n')
+        self.tick()
+        run.slot_rows(self.lead, 'tracker', 'assign', other, 'Robin Vale')
+        planted = {**agent.load(self.bot, 'card-agent', 'pool'), '--all': agent.stamp(time.time()), other: agent.stamp(time.time())}
+        agent.mark(self.bot, 'card-agent', 'pool', json.dumps(planted))
+        self.tick()
+        self.assertFalse(stopped.exists())
+        run.slot_rows(self.lead, 'tracker', 'assign', first, 'Robin Vale')
+        self.tick()
+        self.assertEqual(stopped.read_text().splitlines(), [f'-- {first}'])
+        record = agent.launched_file(self.bot, 'card-agent').resolve()
+        for p in run.sandbox(self.bot, first, self.bot / 'tree')['filesystem']['allowWrite']:
+            self.assertNotIn(Path(p).resolve(), [record, *record.parents], p)
+
+    def test_a_damaged_state_file_stops_the_agent_tells_a_person_once_and_touches_nothing(self):
+        self.tick()
+        first = self.items[0]
+        key = self.asked(first)
+        agent.main(['--ws', str(self.bot), 'wait', 'card-agent', first, key])
+        waits = agent.mark(self.bot, 'card-agent', 'waits')
+        waits.write_text('{"' + first + '": ')
+        state = {p.name: p.read_bytes() for p in common.state_dir(self.bot).glob('agent-card-agent.*')
+                 if p.suffix in ('.pool', '.waits', '.told')}
+        run.slot_rows(self.lead, 'ask', 'sim-answer', key, 'a')
+        self.assertEqual(self.tick(), 'damaged')
+        self.assertEqual(self.tick(), 'damaged')
+        told = run.slot_rows(self.lead, 'ask', 'sim-notes')
+        self.assertEqual(len(told), 1)
+        self.assertIn('waits', told[0]['text'])
+        self.assertEqual(self.sent(), self.items[:2])
+        self.assertEqual({p.name: p.read_bytes() for p in common.state_dir(self.bot).glob('agent-card-agent.*')
+                          if p.suffix in ('.pool', '.waits', '.told')}, state)
+        with self.assertRaises(SystemExit):
+            agent.main(['--ws', str(self.bot), 'wait', 'card-agent', self.items[1], key])
+        waits.write_text(json.dumps({first: key}))
+        self.assertEqual(self.tick(), 'launched')
+        self.assertEqual(self.sent().count(first), 2)
+
     def test_an_item_ready_for_release_is_left_for_a_person_and_ticks_go_quiet(self):
         for i in self.items:
             run.slot_rows(self.lead, 'tracker', 'move', i, 'ready for release')
@@ -136,6 +224,21 @@ class CardAgent(World):
         self.assertEqual(self.tick(), 'launched')
         self.assertEqual(self.sent().count(first), 2)
 
+    def test_an_approvers_question_back_keeps_the_wait_and_is_told_to_a_person(self):
+        self.tick()
+        first = self.items[0]
+        key = self.asked(first)
+        agent.main(['--ws', str(self.bot), 'wait', 'card-agent', first, key])
+        run.slot_rows(self.lead, 'ask', 'sim-answer', key, 'Which file do you mean?')
+        word, notes = agent.tick(self.bot, 'card-agent')
+        self.assertEqual(word, 'waiting')
+        self.assertIn('Which file do you mean?', ' '.join(notes))
+        self.assertIn('Which file do you mean?', run.slot_rows(self.lead, 'ask', 'sim-notes')[0]['text'])
+        self.assertEqual(self.sent().count(first), 1)
+        run.slot_rows(self.lead, 'ask', 'sim-answer', key, 'a')
+        self.assertEqual(self.tick(), 'launched')
+        self.assertEqual(self.sent().count(first), 2)
+
     def test_a_wait_is_taken_only_for_an_item_the_agent_is_working_and_a_question_that_was_asked(self):
         self.tick()
         key = self.asked(self.items[0])
@@ -148,7 +251,8 @@ class CardAgent(World):
     def test_a_session_does_not_write_the_agents_state_files_by_hand(self):
         self.tick()
         gate = lambda tool, given: hooks.gate_why({'tool_name': tool, 'tool_input': given, 'cwd': str(self.bot), 'session_id': 'w1'})
-        for name in ('.trampo/state/agent-card-agent.waits', '.trampo/state/agent-card-agent.pool', 'sessions/agents/card-agent.json'):
+        for name in ('.trampo/state/agent-card-agent.waits', '.trampo/state/agent-card-agent.pool', 'sessions/agents/card-agent.json',
+                     '.trampo/agents/agent-card-agent.launched'):
             self.assertIn('agent', gate('Write', {'file_path': str(self.bot / name), 'content': '{}'}) or '', name)
             self.assertIn('agent', gate('Bash', {'command': f"echo '{{}}' > {name}"}) or '', name)
         self.assertIsNone(gate('Bash', {'command': 'python3 core/scripts/agent.py --ws . wait card-agent W-1 q1'}))
@@ -295,6 +399,7 @@ class ReleaseMonitor(World):
     def setUp(self):
         super().setUp()
         (self.watch / 'agents/release-monitor.yaml').write_text('kind: release\nsystems:\n  - billing\nwindow_hours: 24\n')
+        agent.release(self.watch, 'release-monitor')
         run.slot_rows(self.lead, 'tracker', 'move', self.items[0], 'done')
 
     def go(self, now=None):
@@ -337,6 +442,375 @@ class ReleaseMonitor(World):
         self.assertEqual(self.go(time.time() + 25 * 3600), 'quiet')
         self.assertIn('Verdict: PASS', self.record())
         self.assertEqual(self.notes(), [])
+
+    def test_its_first_tick_takes_up_only_items_done_after_it_started(self):
+        (self.watch / 'agents/fresh.yaml').write_text('kind: release\nsystems:\n  - billing\n')
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'failing')
+        self.assertEqual(agent.release(self.watch, 'fresh')[0], 'quiet')
+        self.assertEqual(agent.load(self.watch, 'fresh', 'watching'), {})
+        self.assertEqual(self.notes(), [])
+        run.slot_rows(self.lead, 'tracker', 'move', self.items[1], 'done')
+        self.assertEqual(agent.release(self.watch, 'fresh')[0], 'told')
+        self.assertEqual(list(agent.load(self.watch, 'fresh', 'watching')), [self.items[1]])
+
+    def test_an_item_that_passed_is_never_watched_again(self):
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'passing')
+        later = time.time() + 25 * 3600
+        self.go()
+        self.go(later)
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'failing')
+        self.assertEqual(self.go(later + 60), 'quiet')
+        self.assertNotIn(self.items[0], agent.load(self.watch, 'release-monitor', 'watching'))
+        self.assertIn('Verdict: PASS', self.record())
+        self.assertEqual(self.notes(), [])
+
+
+class ReviewAgent(World):
+    """The review agent: one worker per change and head, its findings checked and posted by code, what people said of
+    them in the ledger, a person's correction kept as a candidate lesson, and "not reviewed" said whenever a review did
+    not happen."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bot / 'agents/review-agent.yaml').write_text('kind: review\nassignee: Tin Agent\ncap: 1\nlaunch: agents/launch.sh\n'
+                                                           'review_minutes: 60\nintake_hours: 2\nmax_comments: 20\n')
+        self.changes = [self.open_review(self.lead, b) for b in ('fix-total', 'add-export')]
+        self.own = self.open_review(self.bot, 'agent-branch')
+        top = Path(self.tmp.name)
+        self.tree = top / 'tree'
+        self.tree.mkdir()
+        (self.tree / 'app.py').write_text(''.join(f'line {n}\n' for n in range(1, 61)))
+        self.diff = top / 'diff.patch'
+        self.diff.write_text('--- a/app.py\n+++ b/app.py\n@@ -10,2 +10,3 @@\n context\n+added\n context\n')
+
+    def open_review(self, ws, branch):
+        d = Path(self.tmp.name) / 'r.md'
+        d.write_text(f'{branch}\n\nbody\n')
+        return run.slot_rows(ws, 'code-host', 'open-review', branch, str(d))[0]['review']
+
+    def go(self, now=None):
+        return review_agent.tick(self.bot, 'review-agent', now)[0]
+
+    def say(self, ws, ref, text):
+        d = Path(self.tmp.name) / 'c.md'
+        d.write_text(text)
+        run.slot_rows(ws, 'code-host', 'comment', ref, str(d))
+
+    def comments(self, ref):
+        return run.slot_rows(self.lead, 'code-host', 'findings', ref)
+
+    def theirs(self, ref, words):
+        return next(c['id'] for c in self.comments(ref) if words in c['text'])
+
+    def report(self, *said):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.main(['--ws', str(self.bot), *said])
+
+    @staticmethod
+    def finding(line=11, **kw):
+        return {'path': 'app.py', 'line': line, 'severity': 'MAJOR', 'category': 'correctness', 'title': 'The total is doubled',
+                'body': 'A refund doubles the total.', 'evidence_quote': f'line {line}', **kw}
+
+    def reviewed(self, ref, *found, summary='Checked the total.'):
+        f = Path(self.tmp.name) / 'findings.json'
+        f.write_text(json.dumps({'review': ref, 'head_commit': 'abc1234', 'summary': summary, 'findings': list(found)}))
+        self.report('reviewed', 'review-agent', ref, '--findings', str(f), '--worktree', str(self.tree), '--diff', str(self.diff))
+
+    def verdicts(self):
+        return [e['verdict'] for e in common.load_events(self.bot)[0] if e.get('ev') == 'finding']
+
+    def notes(self):
+        return [n['text'] for n in run.slot_rows(self.lead, 'ask', 'sim-notes')]
+
+    def new_head(self, ref):
+        run.slot_rows(self.lead, 'code-host', 'sim-' + 'push', ref)
+
+    def test_it_starts_one_worker_per_open_change_up_to_its_cap_and_never_on_its_own_change(self):
+        self.assertEqual(self.go(), 'launched')
+        self.assertEqual(self.sent(), self.changes[:1])
+        self.assertEqual(self.go(), 'capped')
+        self.reviewed(self.changes[0])
+        self.go()
+        self.go()
+        self.assertEqual(self.sent(), self.changes)
+        self.assertNotIn(self.own, self.sent())
+
+    def test_the_tick_posts_only_what_the_checker_keeps_with_a_summary_that_is_never_an_approval(self):
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(), self.finding(line=12, evidence_quote='not the line'),
+                      self.finding(line=13, category='security', title='Token in the log', evidence_quote='wrong'))
+        texts = [c['text'] for c in self.comments(ref)]
+        self.assertEqual(len(texts), 2)
+        self.assertIn('Posted 1 of 3 findings', texts[0])
+        self.assertIn('not an approval', texts[0])
+        self.assertIn('Unchecked security finding', texts[0])
+        self.assertIn('Token in the log', texts[0])
+        self.assertIn('(app.py:11)', texts[1])
+        self.go()
+        self.assertEqual(self.verdicts(), ['posted'])
+
+    def test_findings_it_cannot_read_are_not_reviewed(self):
+        self.go()
+        self.report('reviewed', 'review-agent', self.changes[0], '--findings', str(self.tree / 'none.json'), '--worktree',
+                    str(self.tree), '--diff', str(self.diff))
+        self.assertIn('Not reviewed', self.comments(self.changes[0])[0]['text'])
+        self.assertEqual(self.verdicts(), ['not-reviewed'])
+
+    def test_a_worker_that_does_not_report_in_time_leaves_not_reviewed_on_the_change_never_silence(self):
+        self.go()
+        self.go(time.time() + 61 * 60)
+        said = [c for c in self.comments(self.changes[0]) if c['by'] == 'Tin Agent']
+        self.assertEqual(len(said), 1)
+        self.assertIn('Not reviewed', said[0]['text'])
+        self.assertIn('not a pass', said[0]['text'])
+        self.assertEqual(self.verdicts(), ['not-reviewed'])
+
+    def test_a_worker_that_could_not_review_or_did_not_start_is_not_reviewed_and_tried_again_a_day_later(self):
+        self.go()
+        self.report('not-reviewed', 'review-agent', self.changes[0], 'the diff could not be read')
+        self.assertIn('the diff could not be read', self.comments(self.changes[0])[0]['text'])
+        (self.bot / 'agents/launch.sh').unlink()
+        self.go()
+        self.assertIn('Not reviewed', self.comments(self.changes[1])[0]['text'])
+        self.go()
+        self.assertEqual(len(self.comments(self.changes[1])), 1)
+        self.assertEqual(self.verdicts(), ['not-reviewed', 'not-reviewed'])
+        self.go(time.time() + 25 * 3600)
+        self.assertEqual(len(self.comments(self.changes[1])), 2)
+
+    def test_a_code_host_that_does_not_answer_is_said_and_nothing_counts_as_reviewed(self):
+        (self.bot / 'slots/code-host').unlink()
+        self.assertEqual(self.go(), 'no-code-host')
+        self.assertEqual(self.sent(), [])
+        self.go()
+        self.assertEqual(len(self.notes()), 1)
+        self.assertIn('no change is reviewed', self.notes()[0])
+
+    def test_its_findings_and_what_people_said_of_them_go_to_the_ledger(self):
+        import event
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(), self.finding(line=12, title='The retry has no limit', category='edge-case'))
+        self.go()
+        self.assertEqual(self.verdicts(), ['posted', 'posted'])
+        self.say(self.lead, ref, f"accept {self.theirs(ref, 'doubled')}")
+        self.say(self.lead, ref, f"reject {self.theirs(ref, 'no limit')}. the queue bounds it")
+        self.go()
+        self.go()
+        self.assertEqual(sorted(self.verdicts()), ['accepted', 'posted', 'posted', 'rejected'])
+        self.assertIn('people accepted 1 of the 2 they decided', '\n'.join(event.report(self.bot)))
+
+    def test_a_finding_left_undecided_when_the_change_closes_is_counted_ignored(self):
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding())
+        self.go()
+        run.slot_rows(self.lead, 'code-host', 'sim-rule', 'approvals', '0')
+        run.slot_rows(self.lead, 'code-host', 'sim-rule', 'checks', 'off')
+        run.slot_rows(self.lead, 'code-host', 'sim-merge', ref)
+        self.go()
+        self.assertEqual(self.verdicts(), ['posted', 'ignored'])
+
+    def test_a_persons_correction_becomes_a_candidate_lesson_with_no_account_name_and_never_an_accepted_one(self):
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(title='The retry limit is disabled'))
+        self.say(self.lead, ref, f"reject {self.theirs(ref, 'disabled')}: the queue drops repeats, so the retry is bounded by it")
+        self.go()
+        self.go()
+        lessons = (self.bot / 'memory/review/lessons.md').read_text()
+        self.assertEqual(lessons.count('\n## candidate:'), 1)
+        self.assertIn('the queue drops repeats', lessons)
+        self.assertIn('**How to apply:**', lessons)
+        self.assertNotIn('Status: accepted', lessons)
+        self.assertNotIn('Robin Vale', lessons)
+        self.assertIn('memory/review/lessons.md', testenv.sh(self.bot, 'git', 'log', '--name-only', '--format='))
+        self.assertEqual([f for f in doctor.check(self.bot)[0] if 'lessons' in f], [])
+
+    def test_a_rejected_finding_is_not_raised_again_on_unchanged_code_and_an_open_one_is_not_repeated(self):
+        cfg = self.bot / 'agents/review-agent.yaml'
+        cfg.write_text(cfg.read_text().replace('cap: 1', 'cap: 2'))
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(), self.finding(line=12, category='edge-case', title='The retry has no limit'))
+        self.say(self.lead, ref, f"reject {self.theirs(ref, 'doubled')}: refunds never reach this path")
+        self.go()
+        self.new_head(ref)
+        self.go()
+        self.reviewed(ref, self.finding(), self.finding(line=13, category='edge-case', title='The retry has no limit'))
+        summaries = [c['text'] for c in self.comments(ref) if 'Posted' in c['text']]
+        self.assertIn('Posted 0 of 2 findings', summaries[-1])
+
+    def test_a_rejected_blocker_is_told_to_a_person(self):
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(severity='BLOCKER'))
+        self.say(self.lead, ref, f"reject {self.theirs(ref, 'doubled')}: wrong")
+        self.go()
+        self.assertTrue(any('rejected its BLOCKER' in n for n in self.notes()))
+
+    def test_the_teams_suppressions_apply_but_never_to_a_security_finding(self):
+        (self.bot / 'memory/review').mkdir(parents=True)
+        (self.bot / 'memory/review/suppressions.md').write_text(
+            '| id | action | category | path | title | reason |\n| --- | --- | --- | --- | --- | --- |\n'
+            '| S1 | suppress | * | * | doubled | rejected every time |\n')
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(), self.finding(line=12, category='security', title='The token is doubled'))
+        texts = [c['text'] for c in self.comments(ref)]
+        self.assertIn('Posted 1 of 2', texts[0])
+        self.assertIn('security: The token is doubled', texts[1])
+
+    def test_a_runaway_agent_pauses_itself_and_tells_a_person(self):
+        cfg = self.bot / 'agents/review-agent.yaml'
+        cfg.write_text(cfg.read_text().replace('max_comments: 20', 'max_comments: 2'))
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding(), self.finding(line=12, category='edge-case', title='The retry has no limit'))
+        self.go()
+        self.assertEqual(self.go(), 'paused')
+        self.assertTrue(any('paused itself' in n for n in self.notes()))
+        self.assertEqual(self.sent(), self.changes[:1])
+
+    def test_a_change_left_waiting_past_its_intake_hours_is_told_once(self):
+        self.go()
+        self.go(time.time() + 30 * 60)
+        self.assertFalse(any('waited over' in n for n in self.notes()))
+        later = time.time() + 3 * 3600
+        agent.mark(self.bot, 'review-agent', 'pool', json.dumps({self.changes[0]: agent.stamp(later)}))
+        self.go(later)
+        self.go(later + 60)
+        self.assertEqual(len([n for n in self.notes() if 'waited over' in n]), 1)
+
+    def test_a_push_after_its_review_gets_a_fresh_review_and_the_same_head_does_not(self):
+        self.go()
+        self.reviewed(self.changes[0])
+        self.go()
+        self.assertEqual(self.sent(), self.changes)
+        self.reviewed(self.changes[1])
+        self.go()
+        self.assertEqual(self.sent(), self.changes)
+        self.new_head(self.changes[0])
+        self.go()
+        self.assertEqual(self.sent(), [*self.changes, self.changes[0]])
+
+    def test_an_adapter_with_no_head_is_said_once_on_the_change_and_told_to_a_person(self):
+        prog = self.bot / 'slots/code-host'
+        (self.bot / 'slots/real').mkdir()
+        prog.rename(self.bot / 'slots/real/code-host')
+        prog.write_text('#!/bin/sh\nif [ "$1" = list ]; then slots/real/code-host list | sed \'s/, "head": "[^"]*"//\'; '
+                        'else exec slots/real/code-host "$@"; fi\n')
+        prog.chmod(0o755)
+        self.assertNotIn('head', run.slot_rows(self.bot, 'code-host', 'list')[0])
+        self.go()
+        self.reviewed(self.changes[0])
+        self.go()
+        self.go()
+        said = [c['text'] for c in self.comments(self.changes[0]) if 'gives no head' in c['text']]
+        self.assertEqual(len(said), 1)
+        self.assertEqual(len([n for n in self.notes() if 'gives no head' in n]), 1)
+
+    def test_a_candidate_lesson_on_shared_folder_storage_goes_through_the_journal(self):
+        import event
+        cfg = self.bot / 'workspace.yaml'
+        cfg.write_text(cfg.read_text().replace('storage: git', 'storage: files'))
+        with mock.patch.dict(os.environ, {'TRAMPO_USER': 'Tin Agent'}):
+            self.go()
+            ref = self.changes[0]
+            self.reviewed(ref, self.finding())
+            self.say(self.lead, ref, f"reject {self.theirs(ref, 'doubled')}: the queue drops repeats")
+            self.go()
+            held = event.replay(common.load_events(self.bot)[0])[0]
+        self.assertIn('the queue drops repeats', held['memory/review/lessons.md'])
+        self.assertEqual(held['memory/review/lessons.md'], (self.bot / 'memory/review/lessons.md').read_text())
+
+    def test_only_another_persons_word_decides_a_finding_and_the_agent_cannot_decide_its_own(self):
+        self.go()
+        ref = self.changes[0]
+        self.reviewed(ref, self.finding())
+        self.say(self.bot, ref, f"reject {self.theirs(ref, 'doubled')}: wrong")
+        self.go()
+        self.assertEqual(self.verdicts(), ['posted'])
+
+    def test_it_has_no_way_to_approve_merge_push_or_resolve(self):
+        text = (HERE / 'review_agent.py').read_text()
+        for verb in ('sim-merge', 'sim-approve', "'resolve'", "'push'", "'create'", "'move'"):
+            self.assertNotIn(verb, text)
+
+
+class Foundation(World):
+    """What every agent goes through: one command for the timer, a definition started from its kind, and one way to
+    tell a person at most once."""
+
+    def call(self, *argv):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = agent.main(['--ws', str(self.bot), *argv])
+        return code, out.getvalue()
+
+    def test_run_starts_the_tick_the_definitions_kind_names(self):
+        self.assertIn('worker started', self.call('run', 'card-agent')[1])
+        self.assertEqual(self.sent(), self.items[:2])
+        (self.bot / 'agents/odd.yaml').write_text('kind: juggler\n')
+        with self.assertRaises(SystemExit) as cm:
+            self.call('run', 'odd')
+        self.assertIn('juggler', str(cm.exception))
+
+    def test_new_writes_a_definition_with_its_kinds_fields_and_never_overwrites_one(self):
+        self.call('new', 'sec-agent', 'review')
+        cfg = common.parse_yaml((self.bot / 'agents/sec-agent.yaml').read_text())
+        self.assertEqual(cfg['kind'], 'review')
+        for field in ('assignee', 'cap', 'interval', 'launch', 'review_minutes'):
+            self.assertIn(field, cfg)
+        with self.assertRaises(SystemExit):
+            self.call('new', 'sec-agent', 'review')
+        with self.assertRaises(SystemExit):
+            self.call('new', 'other', 'juggler')
+
+    def test_every_kind_has_a_tick_a_skill_and_template_fields(self):
+        for kind in agent.KINDS:
+            tick, fields = agent.kind_of(kind)
+            self.assertTrue(callable(tick) and fields, kind)
+        skills = HERE.parent.parent / 'modules/mode-agents/skills'
+        for name in ('card-agent', 'agents-monitor', 'release-monitor', 'review-agent'):
+            self.assertTrue((skills / name / 'SKILL.md').is_file(), name)
+
+    def test_a_person_is_told_once_per_subject_in_its_window(self):
+        notes = lambda: run.slot_rows(self.lead, 'ask', 'sim-notes')
+        now = time.time()
+        self.assertTrue(agent.tell(self.bot, 'card-agent', ['k1'], 'the first notice', now))
+        self.assertFalse(agent.tell(self.bot, 'card-agent', ['k1'], 'the first notice again', now + 60))
+        self.assertTrue(agent.tell(self.bot, 'card-agent', ['k1'], 'a day later', now + agent.DAY + 1))
+        self.assertEqual(len(notes()), 2)
+
+    def test_a_program_is_never_given_an_id_that_could_read_as_an_option_or_a_path(self):
+        cfg = agent.spec(self.bot, 'card-agent')
+        for bad in ('--all', '-x', 'a/b', '../W-1', 'W 1', 'W-1\n', ''):
+            ok, said = agent.program(self.bot, cfg, 'launch', bad)
+            self.assertFalse(ok, bad)
+        self.assertEqual(self.sent(), [])
+        self.assertTrue(agent.program(self.bot, cfg, 'launch', 'W-1')[0])
+        self.assertEqual(self.sent(), ['W-1'])
+
+    def test_a_paused_agent_of_every_kind_does_nothing_on_its_tick(self):
+        world = Path(self.tmp.name) / 'world'
+        seen = lambda: {p: p.read_bytes() for p in world.rglob('*') if p.is_file()}
+        for kind in agent.KINDS:
+            name = f'held-{kind}'
+            self.call('new', name, kind)
+            yaml = self.bot / 'agents' / f'{name}.yaml'
+            yaml.write_text(yaml.read_text().replace(f'assignee: {name}', 'assignee: Tin Agent')
+                            .replace(f'agents/launch-{name}.sh', 'agents/launch.sh').replace('<agent name>', 'card-agent'))
+            self.call('pause', name)
+            before = seen()
+            self.assertEqual(self.call('run', name)[1].strip(), 'paused', kind)
+            self.assertEqual(self.call('last', name)[1].strip(), 'paused', kind)
+            self.assertEqual(self.sent(), [], kind)
+            self.assertEqual(seen(), before, kind)
+            self.assertEqual(run.slot_rows(self.lead, 'ask', 'sim-notes'), [], kind)
 
 
 class CreationGate(World):

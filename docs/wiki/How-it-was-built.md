@@ -71,9 +71,9 @@ Background agents handled release monitoring (with a suggested revert), incident
 weekly dependency upkeep.
 
 - Trampo ships: `mode-triage` (alarms and incidents), `mode-review` (a read-only review of one change, run by a
-  person or an agent), and in `mode-agents` the card agent, the agents monitor, the release monitor and card triage.
-- Stayed in the reference system: the weekly dependency upkeep agent. An unattended review
-  agent that learns from corrections is on the [roadmap](../../ROADMAP.md).
+  person or an agent), and in `mode-agents` the card agent, the review agent (unattended, and it keeps a person's
+  correction as a candidate lesson), the agents monitor, the release monitor and card triage.
+- Stayed in the reference system: the weekly dependency upkeep agent.
 - What the records show: the open dependency upgrade backlog was 86% smaller at the last count than at the first,
   on the same scope.
 

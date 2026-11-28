@@ -185,6 +185,14 @@ class Dispatch(Case):
         self.assertIn('sandbox', gate(command.split(' --settings')[0]))
         self.assertIn('AskUserQuestion', gate(command.replace('--disallowed-tools AskUserQuestion ', '')))
 
+    def test_the_worker_sandbox_never_writes_the_runbooks_and_its_close_out_stages_them_in_its_session(self):
+        allowed = run.sandbox(self.ws, 'W-1', self.ws / 'tree')['filesystem']['allowWrite']
+        runbooks = self.ws.resolve() / 'runbooks'
+        self.assertEqual([p for p in allowed if Path(p) == runbooks or runbooks in Path(p).parents or Path(p) in runbooks.parents], [])
+        self.assertIn(str(self.ws.resolve() / 'sessions' / 'W-1'), allowed)
+        card = ' '.join((HERE.parent.parent / 'modules/mode-card/seeds/modes/card.md').read_text().split())
+        self.assertIn('sessions/<item>/runbooks/<system>.md', card)
+
     def test_a_background_start_names_the_settings_dispatch_wrote_unchanged(self):
         self.ready()
         command = self.go()
@@ -331,6 +339,20 @@ class Confirm(Case):
         with (self.ws / 'sessions/W-1/qa-report.md').open('a') as f:
             f.write('\n## Pass 2\n\nVerdict: FAIL\n')
         self.assertIn('the last QA verdict in sessions/W-1/qa-report.md is FAIL', self.cmd('confirm', 'W-1', status=1))
+
+
+    def test_once_qa_passed_confirm_promotes_the_system_facts_the_worker_staged(self):
+        (self.ws / 'runbooks/systems').mkdir(parents=True)
+        (self.ws / 'runbooks/systems/billing.md').write_text('---\nbasis: code\n---\n\n# billing\n')
+        (self.ws / 'sessions/W-1/runbooks').mkdir(parents=True)
+        (self.ws / 'sessions/W-1/runbooks/billing.md').write_text('- The export sits under Reports (observed)\n')
+        self.cmd('confirm', 'W-1', status=1)
+        self.assertNotIn('Reports', (self.ws / 'runbooks/systems/billing.md').read_text())
+        (self.ws / 'sessions/W-1/qa-report.md').write_text('## Pass 1\n\nVerdict: PASS\n')
+        common.append(self.ws, 'w1', {'kind': 'card', 'ev': 'start', 'subject': 'W-1'})
+        common.append(self.ws, 'w1', {'kind': 'card', 'ev': 'end', 'outcome': 'done'})
+        self.cmd('confirm', 'W-1', status=1)
+        self.assertIn('The export sits under Reports (observed)', (self.ws / 'runbooks/systems/billing.md').read_text())
 
 
 class Rails(Case):

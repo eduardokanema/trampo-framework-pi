@@ -33,7 +33,7 @@
     {
       "name": "trampo-mode-agents",
       "source": "./modules/mode-agents",
-      "description": "Mode: unattended agents, the card agent, the agents monitor, the release monitor and card triage"
+      "description": "Mode: unattended agents, the card agent, the review agent, the agents monitor, the release monitor and card triage"
     },
     {
       "name": "trampo-mode-review",
@@ -44,6 +44,16 @@
       "name": "trampo-runbooks",
       "source": "./modules/runbooks",
       "description": "Runbooks: what a team knows about its systems, loaded from code on day one and verified by replay"
+    },
+    {
+      "name": "trampo-planning",
+      "source": "./modules/planning",
+      "description": "Planning: drafts an epic and its items, a task or bug description, acceptance criteria and a size; needs nothing, not even the core"
+    },
+    {
+      "name": "trampo-practices",
+      "source": "./modules/practices",
+      "description": "Practices: reproduce a bug before fixing it, design principles in a set order, watch a change after it lands, and grill a plan; needs nothing, not even the core"
     }
   ]
 }

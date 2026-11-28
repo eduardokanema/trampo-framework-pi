@@ -257,7 +257,7 @@ class Schema(unittest.TestCase):
         props = json.loads((HERE.parent / 'schemas' / 'event.schema.json').read_text())['properties']
         for field, want in (('kind', event.KINDS), ('ev', (*event.EVS, *event.OWN_WRITER)), ('cause', event.CAUSES), ('ask', event.ASKS),
                             ('source', event.SOURCES), ('prior', event.PRIORS), ('outcome', event.OUTCOMES),
-                            ('prompt_origin', hooks.PROMPT_CLASSES)):
+                            ('prompt_origin', hooks.PROMPT_CLASSES), ('verdict', event.FINDING_VERDICTS)):
             self.assertEqual(props[field]['enum'], list(want), field)
 
 
@@ -298,7 +298,7 @@ class Release(unittest.TestCase):
     ROOT = HERE.parent.parent
 
     def test_the_version_is_one_number_in_every_manifest_and_the_seed(self):
-        self.assertEqual(testenv.VERSION, '0.5.0')
+        self.assertEqual(testenv.VERSION, '0.6.0')
         self.assertIn(f'core_version: {testenv.VERSION}\n', (SEEDS / 'workspace.yaml').read_text())
         self.assertIn(f'Status: {testenv.VERSION}', (self.ROOT / 'README.md').read_text())
 

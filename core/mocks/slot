@@ -12,6 +12,7 @@ the chat, a reviewer approving, a build finishing, an alarm firing). A real adap
 Exit: 0 done, 3 a verb this slot does not have, 1 refused (the reason on standard error).
 """
 import fcntl
+import hashlib
 import json
 import re
 import subprocess
@@ -205,7 +206,8 @@ def code_host(verb, args):
     def line(r):
         return {'review': r['review'], 'branch': r['branch'], 'state': r['state'], 'author': r['author'], 'title': r['title'],
                 'approvals': r['approvals'], 'checks': r['checks'],
-                'open_findings': len([f for f in r['findings'] if f['state'] == 'open']), 'behind': r.get('behind', 0)}
+                'open_findings': len([f for f in r['findings'] if f['state'] == 'open']), 'behind': r.get('behind', 0),
+                'head': hashlib.sha1(f"{r['review']}:{r.get('pushes', 0)}".encode()).hexdigest()}
 
     with Store('code-host', {'seq': 0, 'reviews': {}, 'rule': {'approvals': 1, 'checks': True, 'agents': []}}) as db:
         reviews = db['reviews']
@@ -248,6 +250,10 @@ def code_host(verb, args):
         elif verb == 'sim-check':
             ref, name, state = need(args, 3, 'code-host sim-check <review> <name> <passed|failed|running>')
             review(ref)['checks'][name] = state
+        elif verb == 'sim-push':
+            r = review(need(args, 1, 'code-host sim-push <review>')[0])
+            r['pushes'] = r.get('pushes', 0) + 1
+            out(line(r))
         elif verb == 'sim-behind':
             ref, count = need(args, 2, 'code-host sim-behind <review> <commits>')
             review(ref)['behind'] = int(count)
