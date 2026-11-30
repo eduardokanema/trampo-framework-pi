@@ -72,7 +72,7 @@ flowchart TD
 | Approver | a person the team listed as able to say yes to a gated action |
 | Gate | a check that makes a listed action wait for an approver's yes |
 | Backstop | the control outside the hook that really stops a gated action |
-| Slot | a named place the team fills with its own program: tracker, ask, code-host, monitoring |
+| Slot | a named place the team fills with its own program: tracker, ask, code-host, monitoring, evidence |
 | Adapter | the team's program in a slot |
 | The reference system | the working practice of the real team this product was built from |
 
@@ -81,7 +81,7 @@ flowchart TD
 - `core/constitution.md`: the core rules, each with what checks it.
 - `core/seeds/`: the workspace a team starts from, including the `AGENTS.md` an assistant reads at every turn.
 - `core/protocols/`: `read.md`, `write.md`, `gates.md`, `slots.md`.
-- `core/skills/`: `setup`, `session`, `retro`, `doctor`, `propose`.
+- `core/skills/`: `setup`, `session`, `readiness`, `retro`, `doctor`, `propose`; `core/templates/readiness.md` is the readiness record.
 - `core/hooks/hooks.json` and `core/scripts/hooks.py`: the gate, the prompt counter, the start steps, the two stop
   checks.
 - `core/scripts/`: `event.py` (the ledger and, on shared folders, the journal), `approval.py` (how a yes is read),

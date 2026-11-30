@@ -28,7 +28,7 @@ Write the answers file with only `setup: lite`, `team`, `approvers` and `reposit
 then go to section 2. Everything else is set by the build, and the summary shows it: storage git, branch main, the
 card mode, a change outside the workspace waits for the approver, the repositories' folders go into the person's own
 `areas` file so edits there go ahead, no gated commands (as in the full interview's recommended answers), the slots
-stay stubs, no team rules, and the seed's review and size numbers. A control-file change still asks. Copying the card mode's and the runbooks part's seeds is done by the build. To change any default, run the
+stay stubs, only the seeded team rules (writing, delegation, brevity), and the seed's review and size numbers. A control-file change still asks. Copying the card mode's and the runbooks part's seeds is done by the build. To change any default, run the
 full interview instead. Once built, the runbooks part's first load (`/trampo-runbooks:first-load`) is the next step.
 
 ## 1. Interview
@@ -82,12 +82,12 @@ One question at a time, with a recommended answer for each. Write down the perso
 9. **The team branch on the code host** (git): ask whether direct pushes to it are refused and a review is required.
    That rule is the backstop for every control-file change; record the answer under `backstops:` as
    `control files`.
-10. **Slots:** for each of `tracker`, `ask`, `code-host` and `monitoring`, whether the team will fill it now. Setup
+10. **Slots:** for each of `tracker`, `ask`, `code-host`, `monitoring` and `evidence`, whether the team will fill it now. Setup
     copies a stub for each; the team writes its own program later, on an approver's yes naming `slots/` (the folder with its slash, or the file's path). If the `ask`
     slot will carry approvals, say what its contract requires: it reports who answered from the tool's own account
     data, and it alone writes its records.
-    For a trial or a simulated team, offer the mock: copy `${CLAUDE_PLUGIN_ROOT}/mocks/slot` to each of the four
-    slot files and write the shared folder's path in `slots/mock-home`, so every clone reads one world
+    For a trial or a simulated team, offer the mock: copy `${CLAUDE_PLUGIN_ROOT}/mocks/slot` to each
+    slot file and write the shared folder's path in `slots/mock-home`, so every clone reads one world
     (`protocols/slots.md`, "The mock adapter"). After filling any slot, run
     `python3 -B ${CLAUDE_PLUGIN_ROOT}/scripts/slot_contract.py .` and read out what it says.
 11. **Standing grants:** none are written at setup. Say that an approver can add one later, with a scope and a

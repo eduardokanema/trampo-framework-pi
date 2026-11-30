@@ -12,6 +12,13 @@ The files to read before anything else: the item's session record, `modes/card.m
 ## Rails
 - You cannot ask a person. Every answer you need is in the files above or it is a park.
 - You work in your own worktree and your own branch; you never push, merge or release.
+- A refusal stops the item. When a hook, the sandbox or a permission refuses a command, park with the exact command
+  and the words of the refusal. Never reach the same effect another way: not another tool, a script, a peer or a
+  plugin or MCP tool, which run outside the sandbox.
+- You never read production. A step that needs a production read is an ask in your report, never attempted: a
+  person reads production through the redacting monitoring slot, in their own session.
+- Never delete recursively on a path that starts with a variable, and never stop processes by pattern: name the
+  path, and the process id you started.
 - Fetch before reading. Delegate wide reads to a helper and keep only its digest.
 - Write state down in `sessions/<item>/` as you go: a compaction drops what is only in your head.
 - Before you call anything done, send a helper to try to falsify it. Its pass is appended to `sessions/<item>/qa-report.md` and ends with one line: `Verdict: PASS`, `Verdict: FAIL` or `Verdict: CANNOT-VERIFY`. The close refuses done unless the last verdict is PASS; anything else is fixed and checked again, or parked. If there is no local path to test at all, write `Verdict: SKIPPED: no local path, <reason>` and park: you cannot ask a person, and only an approver's yes lets a skipped card close as done.

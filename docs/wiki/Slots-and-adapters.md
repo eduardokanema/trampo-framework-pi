@@ -1,7 +1,7 @@
 # Slots and adapters
 
-The product names no tracker, chat tool, code host or monitoring product. A mode reaches each of them only through
-a slot: a named place the team fills, in its own workspace, with its own program. That program is the adapter.
+The product names no tracker, chat tool, code host, monitoring product or file store. A mode reaches each of them
+only through a slot: a named place the team fills, in its own workspace, with its own program. That program is the adapter.
 The source for this page is `core/protocols/slots.md`.
 
 ## How a call travels
@@ -18,7 +18,7 @@ flowchart LR
   runner -->|"marked as untrusted data"| mode
 ```
 
-## The four slots
+## The five slots
 
 | Slot | What it is for | Verbs |
 | --- | --- | --- |
@@ -26,6 +26,7 @@ flowchart LR
 | `ask` | how a person who is not at the keyboard is asked, answers, and is told things | `ask`, `poll`, `withdraw`, `notify` |
 | `code-host` | where the team's code is reviewed and built | `list`, `status`, `findings`, `open-review`, `describe`, `comment`, `resolve` |
 | `monitoring` | where alarms, logs and metrics are read. Read-only | `alarms`, `alarm`, `checks`, `query` |
+| `evidence` | where a file derived from production is kept, by key, version and sha256 | `put`, `get` |
 
 Merging and approving are not verbs of the code-host slot: a person does them.
 
@@ -47,14 +48,24 @@ A team may leave out a verb it has no use for.
 ## Filling a slot
 
 1. **Write one executable file** at `slots/<slot>` in the workspace, in any language. It takes the verb and its
-   arguments and prints the rows the contract names. It holds or finds its own credentials.
+   arguments and prints the rows the contract names. It holds or finds its own credentials, and never puts one in
+   a program's arguments, where any user of the machine can list it: standard input or a file only it reads.
 2. **Get an approver's yes.** `slots/` is a control path. A change to it waits for an approver's yes naming
    `slots/` with the slash, or the path of the file (`slots/tracker`), and on git its commit carries the `Approved-by:` line.
 3. **Check it.** `python3 -B <core>/scripts/slot_contract.py <workspace>` calls each reading verb and checks what
    comes back. It names each verb an adapter fails. `--write` also creates one item, one question, one notice and
-   one review request, so point it at a test project.
+   one review request, and keeps two versions of one file, so point it at a test project and a test store.
+   `--foreign <id>` names an item in another test project, which every tracker verb must refuse; `--write` needs
+   it. A credential in the arguments of any program the adapter starts fails the check.
 4. **Gate the writing verbs you care about**, each with a backstop: a credential the slot does not hold, or a rule
    on the other system's side.
+
+## The tracker stays inside the team's project
+
+The tracker adapter refuses an id outside the team's project or board, reads included, and `list` and `search`
+show only that project's items. `search` covers closed items too, because prior art mostly lives there. A `claim`
+also puts the item in the current iteration, clears its blocked flag and prints the item as read back, so the
+session can see the board says what it did.
 
 ## The ask slot has one more duty
 
@@ -67,11 +78,19 @@ write to them. The slot must report who answered from the tool's own account dat
 The team's program keeps the environment explicit and the time window bounded, and removes personal data from what
 it prints where it can. Going around that filter needs a person's yes.
 
+## The evidence slot keeps production data out of git
+
+A file derived from production (an export, a capture, a log with personal data) goes in with
+`slot.py . evidence put <file> <subject>`, the subject being the card or incident id. The record keeps only the row
+it prints: key, version and sha256. A second put of the same file adds a version and replaces nothing, and `get`
+never writes over a file. Until the slot is filled, the stub refuses: the file stays out of git and a person keeps
+it.
+
 ## Before a slot is filled: the stub and the mock
 
 - **The stub.** Setup copies a stub for each slot. It answers `3` to everything. When a slot is not filled in, the
   assistant asks the person to do the step and tell it the result.
-- **The mock.** `<core>/mocks/slot` is one file that stands in for any of the four slots and keeps everything in
+- **The mock.** `<core>/mocks/slot` is one file that stands in for any slot and keeps everything in
   plain JSON files. It is for a trial, a simulated team, or a dry run of a mode before the real adapters exist.
   Every clone of the team points at one shared folder through the first line of `slots/mock-home`.
 - The mock's verbs that start with `sim-` are outside the contract. They stand in for the people and systems of a

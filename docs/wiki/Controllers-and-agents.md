@@ -27,11 +27,15 @@ flowchart TD
 
 Setting it up:
 
-1. Install `mode-run`. Open a session of kind `run` named for the epic.
+1. Install `mode-run`. Open a session of kind `run` named for the epic, never for one of its items: a worker may
+   write its own item's folder, so `run.py` refuses that name.
 2. Create the items in the tracker with their `needs:` links.
 3. Run the readiness skill. It looks facts up, proves capabilities with read-only checks, asks every remaining
    question once with a default, and writes `sessions/<run>/readiness.md` with `Verdict: READY` on its first line.
-   A worker cannot start without that verdict.
+   A worker cannot start without that verdict, nor without its item's line under `## Hosts`: the hosts its work
+   dials, each taken from `run: allowed_domains`, and the only ones its sandbox allows. Readiness is a core skill: it also runs on one card at its intake
+   and on each card triage draft, where a short Readiness block in the card's record or the draft replaces the full
+   file unless the item has a production data step, a new repository, role or secret, or an outside approval.
 4. `python3 core/scripts/run.py --ws . --run <run> plan <items>` prints the steps. Show them to the owner and wait
    for the word to go.
 5. List the code repository under `repositories:` in `workspace.yaml`. Dispatch refuses any other folder.
@@ -82,7 +86,7 @@ The agents:
 | Agents monitor | checks each watched agent is alive, moving, tidy and unpaused. Posts one finding per tick, the highest it has not posted in the last day. Each finding is posted at most once a day | edit an agent's definition on its own |
 | Review agent | reviews each open change request with the review mode's rules and the team's accepted standards, one worker per change. Says "not reviewed" on a change it could not review. Writes each finding and each person's accept or reject to the ledger, and keeps a rejection as a candidate lesson. A security finding is never downgraded or dropped to save time | approve, merge, push to a change, resolve a finding, accept a lesson, or stay silent about a change it did not review |
 | Release monitor | after an item is done, reads the checks of the listed systems and records a verdict. No checks reported counts as failing | post anything but a failing verdict |
-| Card triage | drafts small items and shows the drafts | create an item without a recorded approval |
+| Card triage | drafts small items, each with its readiness checks and questions, and shows the drafts | create an item without a recorded approval |
 
 Setting up the card agent:
 

@@ -10,3 +10,10 @@ agrees to it, often from an accepted candidate in `memory/review/lessons.md`.
     **Applies to:** the paths or kinds of change it covers.
     **Severity:** the severity a finding under it takes, or the rubric's.
     **How to apply:** what a reviewer looks for.
+
+## std-01 A comment says why, never what (seed)
+**Why:** a comment that restates the code rots: the next edit changes the logic and leaves the prose asserting the old behaviour.
+**Evidence:** none yet; the team records how often findings under it are raised and kept.
+**Applies to:** every changed or added comment.
+**Severity:** the rubric's.
+**How to apply:** default to no comment; keep one only for a constraint, a partner's documented behaviour or a race being defended. Flag change narration and any comment that restates a condition. When an edit falsifies a comment, fix or delete it in the same edit.

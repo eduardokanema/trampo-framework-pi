@@ -5,7 +5,7 @@
   agent.py --ws W new NAME KIND   write agents/NAME.yaml with the fields KIND takes and their defaults
   agent.py --ws W tick|monitor|release|review NAME
                                   one tick of the card agent, agents monitor, release monitor or review agent NAME
-  agent.py --ws W reviewed NAME REVIEW --findings FILE --worktree DIR --diff FILE
+  agent.py --ws W reviewed NAME REVIEW --findings FILE --diff FILE
   agent.py --ws W not-reviewed NAME REVIEW WHY   a review worker's last word (review_agent.py)
   agent.py --ws W monitor|release NAME --dry-run
                                   a trial tick: prints what it would tell; posts, shares and remembers nothing
@@ -34,12 +34,14 @@ fields its definition takes. The contract is in docs/agents.md.
 The card agent picks up items assigned to it, claims an open one, starts a worker through `launch` while under the cap, and
 records its tick. It never merges, approves, moves an item to done, reads production or creates an item: this script has no code path
 that does, and the slots' own rules refuse the rest. A tick with nothing to do writes one word to
-.trampo/state/agent-NAME.last and prints nothing else.
+.trampo/agents/agent-NAME.last and prints nothing else.
 """
 import argparse
 import importlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -49,8 +51,8 @@ from pathlib import Path
 import approval
 import common
 import event
-from run import slot_rows
-from untrusted import shown
+from run import ITEM_ID, collides, credential_env, credentials_unproven, slot_rows, worker_config
+from untrusted import read_held, shown, walked
 
 # the order every agent keeps when goals pull apart
 PRIORITY = ('security', 'quality', 'velocity')
@@ -58,6 +60,12 @@ NOT_A_PASS = 'This is not a pass'
 
 WORDS = ('idle', 'paused', 'launched', 'waiting', 'capped', 'ready-for-release', 'no-tracker', 'no-code-host')
 OUR_LIMIT_STATES = ('open', 'in progress')
+# where an agent may still write to its item: from pickup until its last act, the move to ready for release
+AGENT_STATES = (*OUR_LIMIT_STATES, 'in review')
+NOTICE_CHARS = 300
+# an option line of a question, as the ask slot reads one: "a) csv"
+OPTION = re.compile(r'^\s*[a-z][).]\s')
+OPTIONS_MAX = 5
 DAY = 24 * 3600
 # an idle agent shares its beat this often: each share is a commit, and a tick comes every few minutes
 BEAT_SHARED = 3600
@@ -69,24 +77,68 @@ def spec(ws, name):
     if not f.is_file():
         raise SystemExit(f'agent.py: agents/{name}.yaml does not exist')
     cfg = common.parse_yaml(f.read_text(encoding='utf-8'))
+    cfg['name'] = name
     cfg.setdefault('assignee', name)
     cfg.setdefault('cap', 1)
     cfg.setdefault('interval', 15)
     return cfg
 
 
-# a worker's sandbox may write .trampo/state, so what only the tick may decide on lives beside it, out of the worker's reach
-TICK_ONLY = ('launched',)
-# an id passed to a program as one argument: never an option (a leading -), a path (a /) or more than one word
-ITEM_ID = re.compile(r'[\w#][\w.#:-]*')
+WORD_MAX = 64 * 1024
+
+
+def kept(ws):
+    """Where every file an agent keeps lives: beside .trampo/state, which a worker's sandbox may write, never inside it."""
+    return common.state_dir(ws).parent / 'agents'
 
 
 def mark(ws, name, suffix, text=None):
-    f = (common.state_dir(ws).parent / 'agents' if suffix in TICK_ONLY else common.state_dir(ws)) / f'agent-{name}.{suffix}'
+    f = kept(ws) / f'agent-{name}.{suffix}'
     if text is not None:
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text, encoding='utf-8')
     return f
+
+
+# what 0.6.0 kept in .trampo/state; anything found there after the one move was written where a worker can write
+MOVED = ('pool', 'waits', 'told', 'watching', 'seen', 'reviews', 'intake', 'beat', 'last', 'pause', 'damaged')
+
+
+def carried(name, data):
+    """A review's launch worktree is where its evidence is read from, and a worker could have written this copy: the review
+    loses it, so its evidence is never read from a folder a worker chose."""
+    try:
+        recs = json.loads(data) if name.endswith('.reviews') else None
+    except ValueError:
+        return data
+    if not isinstance(recs, dict):
+        return data
+    for rec in recs.values():
+        if isinstance(rec, dict):
+            rec.pop('tree', None)
+    return json.dumps(recs).encode('utf-8')
+
+
+def moved_once(ws):
+    """Copied into fresh files, never moved: a moved link or hard link would carry a file a worker chose into the agent's."""
+    d = kept(ws)
+    if (d / 'moved').exists():
+        return
+    d.mkdir(parents=True, exist_ok=True)
+    state = common.state_dir(ws)
+    for f in [*(f for f in state.glob('agent-*') if f.suffix[1:] in MOVED), state / 'runbook-refusals.json']:
+        if (d / f.name).exists():
+            continue
+        try:
+            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        with os.fdopen(fd, 'rb') as held:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                (d / f.name).write_bytes(carried(f.name, held.read()))
+                f.unlink()
+    (d / 'moved').write_text(stamp(time.time()), encoding='utf-8')
 
 
 # every state file an agent keeps as JSON: one that cannot be read stops the agent rather than read as empty
@@ -164,18 +216,65 @@ def launched_file(ws, name):
     return mark(ws, name, 'launched')
 
 
-def program(ws, cfg, field, item):
-    if not ITEM_ID.fullmatch(str(item)):
-        return False, f'{shown(item, 60)!r} could read as an option or a path, so it is never passed to a program'
+def holds(ws, name):
+    """Every unit whose sessions/<unit>/ this agent's workers may write: working, waiting on an answer, or launched and not
+    yet stopped. Damaged when a state file cannot be read."""
+    return {u for suffix in ('pool', 'waits', 'launched') for u in load(ws, name, suffix)}
+
+
+def program(ws, cfg, field, item, env=None):
+    """(True, the last line it printed) when the team's program ran, else (False, why)."""
+    why = collides(ws, item, agent=cfg['name'])
+    if why:
+        return False, why
     prog = Path(ws) / str(cfg.get(field) or '')
     if not cfg.get(field) or not prog.is_file():
         return False, f'the agent definition names no {field} program in the workspace'
-    r = subprocess.run([str(prog), '--', item], cwd=ws, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-    return r.returncode == 0, (r.stderr or r.stdout).strip()[:200]
+    r = subprocess.run([str(prog), '--', item], cwd=ws, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                       env=env)
+    if r.returncode == 0:
+        return True, (r.stdout.strip().splitlines() or [''])[-1][:4096]
+    return False, (r.stderr or r.stdout).strip()[:200]
 
 
 def launch(ws, cfg, item):
-    return program(ws, cfg, 'launch', item)
+    return program(ws, cfg, 'launch', item, env={**os.environ, **credential_env(worker_config(ws))[0]})
+
+
+def acting(ws):
+    """The tracker name of the agent this clone acts as, by the identity it declares, or None in a person's clone."""
+    who = common.identity(ws)
+    for f in sorted((Path(ws) / 'agents').glob('*.yaml')) if who else []:
+        try:
+            cfg = spec(ws, f.stem)
+        except (OSError, ValueError, SystemExit):
+            continue
+        if common.same(who, cfg['assignee']) or common.same(who, f.stem):
+            return str(cfg['assignee'])
+    return None
+
+
+def not_ours(ws, assignee, item):
+    """Why the agent `assignee` must not write to this item now, read again from the tracker at the moment of the write, or
+    None. A person's takeover holds from the moment they make it, not from the next tick that stops the worker."""
+    rows = slot_rows(ws, 'tracker', 'read', str(item)) if ITEM_ID.fullmatch(str(item)) else None
+    if not rows:
+        return f'{shown(item, 60)} could not be read again from the tracker, so nothing is written to it'
+    held, state = str(rows[0].get('assignee') or ''), str(rows[0].get('state') or '')
+    if not common.same(held, assignee):
+        return f"{shown(item, 60)} is assigned to {shown(held or 'nobody', 60)} now, not to {assignee}, so nothing is written to it"
+    if state not in AGENT_STATES:
+        return f'{shown(item, 60)} is at {shown(state, 40)}, where an agent writes nothing'
+    return None
+
+
+def written(ws, cfg, verb, item, *rest):
+    """(rows, None) of one write to a tracker item, or (None, why): the only way agent code writes to the tracker."""
+    why = not_ours(ws, cfg['assignee'], item)
+    if why:
+        return None, why
+    rows = slot_rows(ws, 'tracker', verb, str(item), *rest)
+    return rows, None if rows is not None else 'the tracker refused it'
 
 
 def begin(ws, name, now, dry=False):
@@ -183,6 +282,7 @@ def begin(ws, name, now, dry=False):
     file cannot be read (a person is told once), 'paused' when a person paused it, else None."""
     cfg = spec(ws, name)
     if not dry:
+        moved_once(ws)
         mark(ws, name, 'beat', stamp(now))
     bad = []
     for suffix in STATE:
@@ -194,18 +294,106 @@ def begin(ws, name, now, dry=False):
     if not bad:
         told.unlink(missing_ok=True)
         return cfg, 'paused' if mark(ws, name, 'pause').exists() else None
-    if not dry and not told.exists() and notify(ws, name, f'{name} stopped and acts on nothing until a person repairs or removes '
-                                                          'the file. Removing it forgets what it held.\n' + '\n'.join(bad)):
+    if not dry and not told.exists() and notify(ws, name, 'stopped, and acts on nothing until a person repairs or removes the '
+                                                          'file. Removing it forgets what it held. ' + ' '.join(bad)):
         mark(ws, name, 'damaged', stamp(now))
     return cfg, 'damaged'
 
 
 def start(ws, cfg, pool, unit, now):
-    """One worker for one unit through the definition's launch program; the unit holds a place under the cap."""
+    """One worker for one unit through the definition's launch program; the unit holds a place under the cap. Nothing
+    starts while the worker credentials are not proven."""
+    unproven = credentials_unproven(ws)
+    if unproven:
+        return False, '; '.join(unproven)[:200]
     ok, said = launch(ws, cfg, unit)
     if ok:
         pool[unit] = stamp(now)
     return ok, said
+
+
+UNPROVEN = 'credentials-unproven'
+
+
+def proven_or_told(ws, name, now):
+    """Why the worker credentials are not proven, told to a person once until the probes hold again; empty when they hold."""
+    unproven = credentials_unproven(ws)
+    told = load(ws, name, 'told')
+    if unproven:
+        tell(ws, name, [UNPROVEN], f'{name} claims and starts nothing until the worker credentials are proven: ' + '; '.join(unproven),
+             now, every=float('inf'))
+    elif UNPROVEN in told:
+        mark(ws, name, 'told', json.dumps({k: v for k, v in told.items() if k != UNPROVEN}))
+    return unproven
+
+
+def words(ws, name, unit):
+    """Where the worker on a unit leaves its word: in sessions/<unit>/, the one folder only that unit's worker may write, so a
+    word found there is that worker's, about that unit, whatever it says."""
+    return Path(ws) / 'sessions' / unit / 'agent-words' / name
+
+
+def say(ws, name, verb, unit, **fields):
+    """A worker's word for the next tick that is neither paused nor damaged, which applies it and decides what follows."""
+    d = words(ws, name, unit)
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f'{time.time_ns()}-{os.getpid()}'
+    f.write_text(json.dumps({'verb': verb, **fields}), encoding='utf-8')
+    f.rename(f.with_suffix('.json'))
+
+
+def inbox(ws, name, unit):
+    """A descriptor on a unit's words folder, each part a worker can write opened without following a link."""
+    return walked(Path(ws) / 'sessions', (unit, 'agent-words', name))
+
+
+def heard(ws, name, units, now):
+    """(unit, entry, word) of each word the workers on these units left, oldest first per unit. Each folder is in its worker's
+    reach, so each entry is checked on its open descriptor: a link, a hard link, anything but a regular file or one over
+    WORD_MAX is never read, stays where it is, and is told to a person once. A word is removed with `forget` once the tick
+    has applied it and saved its state."""
+    return [(unit, entry, said) for unit in units if ITEM_ID.fullmatch(str(unit)) for entry, said in unit_words(ws, name, unit, now)]
+
+
+def unit_words(ws, name, unit, now):
+    try:
+        fd = inbox(ws, name, unit)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        tell(ws, name, [f'words:{name}:{unit}'], f'took no word from the worker on {unit}: sessions/{unit}/agent-words/{name} is a '
+             f'link or not a folder ({e.strerror}). A worker could have put it there: a person removes it.', now, every=float('inf'))
+        return []
+    taken = []
+    try:
+        for entry in sorted(e for e in os.listdir(fd) if e.endswith('.json')):
+            raw, why = read_held(fd, entry, WORD_MAX)
+            if why:
+                tell(ws, name, [f'word:{name}:{unit}:{entry}'], f'left a word from the worker on {unit} unread: {shown(entry, 60)} in '
+                     f'sessions/{unit}/agent-words/{name} {why}. A worker could have put it there: a person removes it.', now,
+                     every=float('inf'))
+                continue
+            try:
+                said = json.loads(raw)
+            except ValueError:
+                said = {}
+            taken.append((entry, said if isinstance(said, dict) else {}))
+    finally:
+        os.close(fd)
+    return taken
+
+
+def forget(ws, name, unit, entry):
+    try:
+        fd = inbox(ws, name, unit)
+    except OSError:
+        return
+    try:
+        os.unlink(entry, dir_fd=fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def tell(ws, name, keys, text, now, every=DAY):
@@ -218,10 +406,25 @@ def tell(ws, name, keys, text, now, every=DAY):
 
 
 def notify(ws, name, text):
-    note = common.state_dir(ws) / f'agent-{name}.note'
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(text.rstrip('\n') + '\n', encoding='utf-8')
+    """The one way anything here tells the team, as one line naming the sender. A notice says which thing, its state and one
+    line of why: it reaches a channel more people read than the item, so no body, comment, reply or payload goes in, and the
+    line and its cap bound whatever a caller lets slip."""
+    note = mark(ws, name, 'note', shown(f'{name}: {text}', NOTICE_CHARS) + '\n')
     return slot_rows(ws, 'ask', 'notify', str(note)) is not None
+
+
+def unfit(text, asking=False):
+    """Why a notice, or a question with its option lines, written under an agent's name holds more than one line, or None."""
+    lines = [l for l in str(text).splitlines() if l.strip()]
+    prose = [l for l in lines if not (asking and OPTION.match(l))]
+    if len(prose) > 1:
+        return (f'it holds {len(prose)} lines, and under an agent\'s name a {"question" if asking else "notice"} is one line: which '
+                'thing, its state and why, never a body or a comment; the detail stays in the record it names')
+    if len(lines) - len(prose) > OPTIONS_MAX:
+        return f'it offers {len(lines) - len(prose)} options, and a question under an agent\'s name offers at most {OPTIONS_MAX}'
+    if any(len(l) > NOTICE_CHARS for l in lines):
+        return f'a line runs over {NOTICE_CHARS} characters, and a notice is one short line'
+    return None
 
 
 def ledger(ws, sid, kind, ev, **fields):
@@ -252,6 +455,16 @@ def tick(ws, name, now=None):
     if mine is None:
         return finish(ws, name, 'no-tracker', ['the tracker slot gave no answer: nothing is picked up this tick'])
     pool, waits, notes = load(ws, name, 'pool'), load(ws, name, 'waits'), []
+    for item, entry, said in heard(ws, name, list(pool), now):
+        key = str(said.get('key'))
+        if said.get('verb') == 'wait' and item in pool and key in asked(ws):
+            waits[item] = key
+            del pool[item]
+        else:
+            notes.append(f'{item}: a word that is not a wait on a question asked from here was set aside')
+        mark(ws, name, 'pool', json.dumps(pool))
+        mark(ws, name, 'waits', json.dumps(waits))
+        forget(ws, name, item, entry)
     approvers = common.listed(approval.approved_config(ws), 'approvers')
     for row in slot_rows(ws, 'ask', 'poll') or []:
         held = [i for i, k in waits.items() if k == row.get('key')]
@@ -261,8 +474,8 @@ def tick(ws, name, now=None):
         # a question back is not an answer: restarting the worker on it would have the worker guess
         elif '?' in str(row.get('text') or ''):
             for i in held:
-                said = (f"{i}: {shown(row.get('by'), 60)} asked back on {row.get('key')}: {shown(row.get('text'), 200)}. "
-                        'The wait stays until an answer comes.')
+                said = (f"{i}: {shown(row.get('by'), 60)} asked back on {shown(row.get('key'), 60)} instead of answering. The wait "
+                        'stays until an answer comes; their words are on that question.')
                 notes.append(said)
                 tell(ws, name, [f"asked-back:{row.get('id')}"], said, now, every=float('inf'))
         else:
@@ -273,13 +486,13 @@ def tick(ws, name, now=None):
         if ok:
             notes.append(f'{item}: reassigned, its worker was stopped')
             continue
-        text = (f'{item} was reassigned away from {name} while its worker ran, and the worker was not stopped ({said}). '
+        text = (f'{item} was reassigned away while its worker ran, and the worker was not stopped ({shown(said, 120)}). '
                 f'It may be still running and writing to {item}: stop it by hand.')
         notes.append(text)
         tell(ws, name, [f'reassigned:{item}'], text, now, every=float('inf'))
     pool = {i: at for i, at in pool.items() if by_id.get(i, {}).get('state') == 'in progress'}
     ran = {i: at for i, at in ran.items() if by_id.get(i, {}).get('state') == 'in progress'}
-    word, promoted = 'idle', []
+    word, promoted, unproven = 'idle', [], None
     for row in mine:
         item, state = row['id'], row['state']
         if state == 'ready for release':
@@ -296,12 +509,18 @@ def tick(ws, name, now=None):
         if len(pool) + len(waits) >= int(cfg['cap']):
             word = 'capped' if word == 'idle' else word
             continue
-        if not ITEM_ID.fullmatch(item):
-            tell(ws, name, [f'odd-id:{item}'], f'{name} leaves the item {shown(item, 60)!r} alone: an id that could read as an '
-                 'option or a path is never passed to a program. Rename it or hand it to a person.', now, every=float('inf'))
+        why = collides(ws, item, agent=name)
+        if why:
+            tell(ws, name, [f'odd-id:{item}'], f'leaves the item {shown(item, 60)!r} alone: {why}, and its worker could write '
+                 'there. Rename it or hand it to one agent or a person.', now, every=float('inf'))
             continue
-        if state == 'open' and slot_rows(ws, 'tracker', 'claim', item) is None:
-            notes.append(f'{item}: the claim was refused, so it is left alone')
+        unproven = proven_or_told(ws, name, now) if unproven is None else unproven
+        if unproven:
+            notes.append(f'{item}: left unclaimed, the worker credentials are not proven')
+            continue
+        why = written(ws, cfg, 'claim', item)[1] if state == 'open' else not_ours(ws, cfg['assignee'], item)
+        if why:
+            notes.append(f'{item}: no worker started, {why}')
             continue
         ok, said = start(ws, cfg, pool, item, now)
         if ok:
@@ -316,24 +535,23 @@ def tick(ws, name, now=None):
     return finish(ws, name, word, notes + share(ws, name, now, promoted))
 
 
-def wait(ws, name, item, key):
-    """A worker's word that its item waits on a person. The item leaves the pool, so the answer starts a worker for it
-    again, and keeps its place under the cap until then."""
-    spec(ws, name)
-    pool, waits = load(ws, name, 'pool'), load(ws, name, 'waits')
-    if item not in pool:
-        raise SystemExit(f'agent.py: {name} has no worker on {item}, so there is nothing to hold')
+def asked(ws):
     try:
-        asked = {e.get('key') for es in approval.bridge_events(ws) for e in es if e.get('ev') == 'ask'}
+        return {e.get('key') for es in approval.bridge_events(ws) for e in es if e.get('ev') == 'ask'}
     except (OSError, ValueError):
-        asked = set()
-    if key not in asked:
+        return set()
+
+
+def wait(ws, name, item, key):
+    """A worker's word that its item waits on a person, left for the tick. The item then leaves the pool, so the answer
+    starts a worker for it again, and keeps its place under the cap until then."""
+    spec(ws, name)
+    if item not in load(ws, name, 'pool'):
+        raise SystemExit(f'agent.py: {name} has no worker on {item}, so there is nothing to hold')
+    if key not in asked(ws):
         raise SystemExit(f'agent.py: no question was asked from here as {key}: ask it through the ask-a-person slot first')
-    waits[item] = key
-    del pool[item]
-    mark(ws, name, 'pool', json.dumps(pool))
-    mark(ws, name, 'waits', json.dumps(waits))
-    return 'waiting', [f'{item}: waits on the answer to {key}']
+    say(ws, name, 'wait', item, key=key)
+    return 'waiting', [f'{item}: waits on the answer to {key}, from the next tick']
 
 
 def finish(ws, name, word, notes):
@@ -406,7 +624,8 @@ def release(ws, name, now=None, dry=False):
     told, started = load(ws, name, 'told'), mark(ws, name, 'seen').exists()
     # the tracker holds every item ever done: what was done before the first tick was released before the watch began
     for row in slot_rows(ws, 'tracker', 'list', '--state', 'done') or []:
-        if row['id'] not in seen:
+        # an id names its record file, so one that could read as a path is never watched
+        if row['id'] not in seen and ITEM_ID.fullmatch(str(row['id'])):
             seen[row['id']] = now
             if started:
                 watching[row['id']] = now
@@ -416,7 +635,8 @@ def release(ws, name, now=None, dry=False):
             checks = slot_rows(ws, 'monitoring', 'checks', system)
             if not checks:
                 bad.append(f'{system}: the monitoring slot reports no checks, so nothing can be called passing')
-            bad += [f"{system}/{c['check']}: {c.get('detail') or c['state']}" for c in checks or [] if c['state'] != 'passing']
+            bad += [f"{shown(system, 60)}/{shown(c.get('check'), 60)}: {shown(c.get('detail') or c.get('state'), 120)}"
+                    for c in checks or [] if c.get('state') != 'passing']
         over = now - since > float(cfg.get('window_hours', 24)) * 3600
         verdict = 'FAIL' if bad else 'PASS' if over else 'WATCHING'
         if dry:
@@ -425,8 +645,7 @@ def release(ws, name, now=None, dry=False):
         rec = Path(ws) / 'sessions' / 'release-monitor' / f'{item}.md'
         rec.parent.mkdir(parents=True, exist_ok=True)
         rec.write_text(f'# Release watch: {item}\n\nVerdict: {verdict}\n\n' + ''.join(f'- {b}\n' for b in bad), encoding='utf-8')
-        if bad and tell(ws, name, [f'{item}:{b}' for b in bad], f'Release watch FAIL for {item}\n' + ''.join(f'- {b}\n' for b in bad),
-                        now, every=float('inf')):
+        if bad and tell(ws, name, [f'{item}:{b}' for b in bad], f'{item}: release watch FAIL: ' + '; '.join(bad), now, every=float('inf')):
             notes.append(f'{item}: FAIL told')
         if over and not bad:
             del watching[item]
@@ -479,8 +698,9 @@ def main(argv=None):
                                     'resume', 'last'))
     p.add_argument('name')
     p.add_argument('rest', nargs='*', help='new: KIND; wait: ITEM KEY; reviewed: REVIEW; not-reviewed: REVIEW WHY')
-    for flag in ('--findings', '--worktree', '--diff'):
-        p.add_argument(flag, help='reviewed: what the review worker wrote and read')
+    for flag in ('--findings', '--diff'):
+        p.add_argument(flag, help='reviewed: what the review worker wrote, in its worktree or sessions/REVIEW/')
+    p.add_argument('--worktree', help='reviewed: ignored; the evidence is checked in the worktree the launch program named')
     p.add_argument('--dry-run', action='store_true', help='monitor, release: a trial tick that posts, shares and remembers nothing')
     a = p.parse_args(argv)
     ws = Path(a.ws).resolve()
@@ -496,13 +716,15 @@ def main(argv=None):
         import review_agent
         if a.verb == 'not-reviewed' and len(a.rest) < 2:
             p.error('not-reviewed takes NAME REVIEW WHY')
-        if a.verb == 'reviewed' and (len(a.rest) != 1 or not (a.findings and a.worktree and a.diff)):
-            p.error('reviewed takes NAME REVIEW --findings FILE --worktree DIR --diff FILE')
+        if a.verb == 'reviewed' and (len(a.rest) != 1 or not (a.findings and a.diff)):
+            p.error('reviewed takes NAME REVIEW --findings FILE --diff FILE')
         print(review_agent.reported(ws, a.name, a.rest[0], ' '.join(a.rest[1:]) if a.verb == 'not-reviewed' else None,
-                                    a.findings, a.worktree, a.diff))
+                                    a.findings, a.diff))
     elif a.verb == 'pause':
+        moved_once(ws)
         mark(ws, a.name, 'pause', stamp(time.time()))
     elif a.verb == 'resume':
+        moved_once(ws)
         mark(ws, a.name, 'pause').unlink(missing_ok=True)
     elif a.verb == 'last':
         print(mark(ws, a.name, 'last').read_text(encoding='utf-8') if mark(ws, a.name, 'last').exists() else 'never')

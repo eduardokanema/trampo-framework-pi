@@ -394,19 +394,22 @@ def promote_runbooks(ws, item):
 
 
 def told_once(ws, key, text):
-    """Tell a person through the ask slot, once per key. A store that cannot be read tells again rather than stay silent."""
-    f = state_dir(ws) / 'runbook-refusals.json'
+    """Tell a person through the ask slot, once per key, from where agents keep their state so no worker can silence it. A
+    store that cannot be read tells again rather than stay silent; a worker's own close cannot write there, and leaves the
+    telling to the tick or the controller."""
+    from agent import kept, notify
+    f = kept(ws) / 'runbook-refusals.json'
     try:
         told = json.loads(f.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         told = {}
     if not isinstance(told, dict) or key in told:
         return
-    from run import slot_rows
-    note = state_dir(ws) / 'runbook-refusal.note'
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(text + '\n', encoding='utf-8')
-    if slot_rows(ws, 'ask', 'notify', str(note)) is not None:
+    try:
+        sent = notify(ws, 'runbooks', text)
+    except OSError:
+        return
+    if sent:
         f.write_text(json.dumps({**told, key: stamp()}), encoding='utf-8')
 
 

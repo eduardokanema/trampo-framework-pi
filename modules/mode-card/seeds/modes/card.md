@@ -6,7 +6,9 @@ and to seed its own task list. The goal is not "did the card ship" but "why did 
 a card that ships and teaches nothing is a failed run. The team edits this file directly.
 
 **Record:** `sessions/<card>/session.md` from the mode's template; every other file for the card (goal, plan, QA
-reports, evidence) sits beside it. **Ledger kind:** `card`.
+reports, evidence) sits beside it. A file derived from production (an export, a capture, a log with personal data)
+never does: `slot.py . evidence put <file> <card>` keeps it, and the record's Evidence store table keeps only the row it
+prints, its key, version and sha256. **Ledger kind:** `card`.
 
 ## Before you start
 
@@ -16,9 +18,11 @@ reports, evidence) sits beside it. **Ledger kind:** `card`.
    cause is what this run must improve.
 3. Read the card: `slot.py . tracker read <card>`.
 4. **Claim the card when this run will build it**: `slot.py . tracker claim <card>`, unless someone else already holds
-   it; then say whose it is and change nothing. A run that only investigates (confirms behaviour, finishes criteria,
-   reviews a proposal) writes no tracker state. In a card session a claim and a state change need no ask; every other
-   tracker write (a comment, a field) waits for its own yes, and creating an item is always draft, show, wait.
+   it; then say whose it is and change nothing. Read back the row the claim prints: you as the assignee, the current
+   iteration, no blocked flag; anything else is told to the person before work starts. A run that only investigates
+   (confirms behaviour, finishes criteria, reviews a proposal) writes no tracker state. In a card session a claim and a
+   state change need no ask; every other tracker write (a comment, a field) waits for its own yes, and creating an item
+   is always draft, show, wait.
 
 ## Gate log
 
@@ -44,7 +48,12 @@ Verify every claim the card makes against the code and the data, then write into
 - **Path table for the card's central rule:** state the rule in one sentence, then list every path that can break it
   (each caller, job, retry and error path; search for them), each with its test or the line that shows it cannot be
   reached.
-- **Open questions**, each with your recommended answer. Ask them once, together.
+- **Readiness**, through the core `readiness` skill on this card alone: its capability checks, each of which reads
+  and never writes, and a walk of the card's steps to done, past the review request to release. Its checks and its
+  verdict go in the record's Readiness block, and its questions join the open questions. A production data step, a
+  new repository, role or secret, or an approval from outside the team needs the full `sessions/<card>/readiness.md`.
+  Under a run, or from an approved draft, cite its readiness rows and ask nothing they answer.
+- **Open questions**, each with your recommended answer. Ask them once, together, as one numbered list.
 - **Assumed, not asked.** When you settle a question on the person's behalf (from a README, by inference from another
   answer, or by choosing a design), write it to the record's Decisions table at that moment with `assumed, not asked`
   in the By column, so the person sees it and can overturn it. Never let such a choice live only in the code.
@@ -59,7 +68,8 @@ Verify every claim the card makes against the code and the data, then write into
 
 These are intake deliverables, produced without being asked, together with the agreed goal written to
 `sessions/<card>/goal.txt` with concrete defaults (who implements, the order of gates, what each check must prove)
-rather than blanks. Wait for the person to confirm the goal list and the answers before slice one.
+rather than blanks. Wait for the person to confirm the goal list and the answers before slice one. The Readiness
+block's verdict is `Verdict: READY` once nothing in it is open.
 
 ## 2. Slice loop
 
@@ -109,6 +119,8 @@ On a bug, the first slice reproduces it before anything is fixed, following `/tr
    own gate row, and watch passively afterwards: read health and logs (`slot.py . monitoring query <file>`), send
    production nothing whose cost nobody measured. When the change's failures only show over time (a job, a schedule,
    an automation), watch it with `/trampo-practices:watch-change`, its last checkpoint covering the rarest event it reads.
+   Production reads (rule in `AGENTS.md`) run only through the redacting monitoring slot, in the main thread or its
+   read-only helper, never inside a sandboxed worker, and going around the redaction needs a person's yes.
 4. When a change spans two things that release on different clocks, name the safe order before either ships.
 5. A card whose rollback class is R2 or R3 rehearses the rollback on staging (deploy, revert, verify) and files the
    evidence before it is offered for release.
@@ -121,6 +133,8 @@ On a bug, the first slice reproduces it before anything is fixed, following `/tr
 
 ## 5. How QA runs
 
+- **A sign-in-gated flow:** before building fixtures for it, trace the normal sign-in path, the stores that path
+  depends on, and any risk that credentials are logged. A fixture that skips the path tests nothing the user meets.
 - Prove the input path before planning around it: one throwaway action and the observation that shows it worked.
   Before recording a tool or a permission as a blocker, check whether another tool supplies the same capability.
 - QA is an independent helper, not the implementer, given only the criteria, the full diff with its base and head,

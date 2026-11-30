@@ -455,12 +455,13 @@ def settings_why(value, ws, cwd, cmd=''):
     except (OSError, ValueError):
         return wrote
     item = name.removesuffix('.settings.json')
-    tree = next((b.get('worktree') for b in common.bindings() if Path(os.path.realpath(str(b.get('workspace')))) == top
-                 and b.get('run') == run_name and b.get('item') == item), None)
+    bound = next((b for b in common.bindings() if Path(os.path.realpath(str(b.get('workspace')))) == top
+                  and b.get('run') == run_name and b.get('item') == item), {})
+    tree = bound.get('worktree')
     if folder != 'workers' or item == name or not tree:
         return wrote
     import run
-    if have != run.settings(top, item, tree):
+    if have != run.settings(top, item, tree, bound.get('hosts') or []):
         return f'settings that are the ones dispatch wrote: {value} differs from what dispatch writes for {item}'
     # ponytail: a command-reading check; the file can still change between this read and the runtime's own
     if shellread.shell_write(cmd, [name]) or re.search(rf'(?<![\w-])(?:rm|touch|chmod|unlink)\b[^;&|\n]*{re.escape(name)}', cmd):
@@ -509,6 +510,55 @@ def outside_why(ws, cfg, data, path):
     return f'{where}.\n{why}.\n{how}'
 
 
+RECURSIVE = re.compile(r'-[a-zA-Z]*[rR][a-zA-Z]*|--recursive')
+KILL_BY_PATTERN = re.compile(r'(?<![\w-])(?:pkill|killall)\b|(?<![\w-])pgrep\b[^;&\n]*\|\s*xargs\s+kill\b|(?<![\w-])kill\b[^;&|\n]*(?:\$\(|`)\s*pgrep\b')
+
+
+def worker_item(ws, data):
+    """The item a worker session works on: its worktree's binding, else the subject of the session it opened."""
+    cwd = Path(os.path.realpath(data.get('cwd') or os.getcwd()))
+    for b in common.bindings():
+        tree = Path(os.path.realpath(str(b.get('worktree'))))
+        if (cwd == tree or tree in cwd.parents) and b.get('item'):
+            return str(b['item'])
+    return subject_of_active(ws, data)
+
+
+def guard_why(ws, data, cmd, path):
+    """What the worker guard flags in a worker's call, or None. The sandbox already stops most of these; the guard counts
+    how often a worker reaches for them, which says where a brief or a sandbox is short."""
+    if data.get('permission_mode') != 'bypassPermissions':
+        return None
+    import run
+    cfg = run.worker_config(ws)
+    for toks in shellread.words(cmd or ''):
+        if toks and toks[0].rsplit('/', 1)[-1] == 'rm' and any(RECURSIVE.fullmatch(t) for t in toks) \
+                and any(t.startswith('$') for t in toks[1:]):
+            return ('a recursive delete on a path that starts with a variable: an empty or wrong value deletes far more than '
+                    'meant. Name the path')
+    if cmd and KILL_BY_PATTERN.search(shellread.live(cmd)):
+        return 'a kill by pattern: it can stop another worker or the person\'s own programs. Stop the process id you started'
+    own = worker_item(ws, data)
+    if own:
+        rel = within(path, Path(ws) / 'sessions') if path else None
+        roots = '|'.join(f'(?<={re.escape(str(r))}/)' for r in {Path(ws), Path(os.path.realpath(ws))})
+        other = rf'''(?:(?<=[\s"'=>])|^|(?<=\./)|{roots})sessions/(?!{re.escape(own)}/)[^/\s;&|<>"']+/[^\s;&|<>"']*'''
+        if (rel and rel.parts and rel.parts[0] != own) or (cmd and shellread.shell_write(cmd, [other], raw=True)):
+            return f'a write to another item\'s record: the worker on {own} writes only sessions/{own}/'
+    env = run.credential_env(cfg)[0]
+    for name, value in env.items():
+        changed = [m.group(1).strip('"\'') for m in re.finditer(rf'''(?<![\w$]){re.escape(name)}=("[^"]*"|'[^']*'|\S*)''', cmd or '')]
+        if any(v != value for v in changed) or re.search(rf'(?<![\w-])unset\b[^;&|\n]*\b{name}\b|(?<![\w-])env\b[^;&|\n]*\s-u\s*{name}\b',
+                                                        cmd or ''):
+            return f'a call without the scoped credential: it changes or drops {name}, which run: credential_env sets for workers'
+    if env and re.search(r'(?<![\w-])env\s+(?:\S+\s+)*?(?:-i|--ignore-environment)\b', cmd or ''):
+        return 'a call without the scoped credential: it clears the environment run: credential_env sets for workers'
+    for d in common.listed(cfg, 'credential_dirs'):
+        if (cmd and any(f in cmd for f in {d, os.path.expanduser(d)})) or (path and inside(path, os.path.expanduser(d))):
+            return f'a call without the scoped credential: it reaches {d}, the credentials no worker uses'
+    return None
+
+
 def gate_why(data):
     """Why this tool call must not run yet, or None."""
     tool, given = str(data.get('tool_name') or ''), data.get('tool_input') or {}
@@ -530,6 +580,17 @@ def gate_why(data):
         return None
     filed(ws, data.get('session_id'))
     cfg = approval.approved_config(ws)
+    try:
+        flagged = guard_why(ws, data, cmd, path)
+    except Exception as e:  # the guard only advises; a failure in it must never skip the gate checks below
+        common.hook_log(ws, {'hook': 'worker-guard', 'error': type(e).__name__, 'tool': tool})
+        flagged = None
+    guard = hook_mode(ws, 'worker-guard', 'log') if flagged else 'off'
+    if guard == 'block':
+        return flagged
+    if guard == 'log':
+        common.hook_log(ws, {'hook': 'worker-guard', 'would_block': True, 'tool': tool, 'session': data.get('session_id'),
+                             'why': flagged[:200]})
     mode = hook_mode(ws, 'gate')
     if mode == 'off':
         return None
@@ -846,6 +907,7 @@ def touch(data):
 
 
 NEEDS_YOU = re.compile(r'^.{0,8}\*\*[^*\n]{0,4}Needs\s+you:?\*\*', re.I | re.M)
+LONG_ANSWER = 1500
 LIST_ITEM = r'\s*(?:[-*+]|\d+[.)])\s'
 # A question put to the person. A false pass costs nothing and a false block costs a turn, so REASONED is generous.
 ASK = re.compile(r'\b(should i|shall i|do you want|would you like|want me to|which (one|way|option)|do you prefer|is it ok to|can i)\b'
@@ -919,6 +981,8 @@ def needs_you(data):
     text = last_text(data) if mode != 'off' else ''
     block = needs_you_block(text)
     if not block:
+        if len(text) > LONG_ANSWER and ASK.search(text.rstrip().rsplit('\n', 1)[-1]):
+            common.hook_log(ws, {'hook': 'needs-you', 'session': data.get('session_id'), 'verdict': 'trailing-ask', 'blocked': False})
         return None
     bad, retry = bare_asks(text), bool(data.get('stop_hook_active'))
     blocked = bool(bad) and not retry and mode == 'block'

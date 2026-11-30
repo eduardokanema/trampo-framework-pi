@@ -11,6 +11,13 @@ cannot be taken back by the session that did them. The team lists its own under 
 **How to apply:** draft it, show the exact text or command, and wait. Being told to "raise it" or "send it" earlier in
 the conversation is not the yes for the text you have now.
 
+## Using a credential the work was not given, or a change wider than asked, waits for a person (seed)
+
+A credential found on the machine, or a change that reaches past what was asked, was not part of the request.
+
+**How to apply:** do not use the credential or make the wider change. Say what you would use or change and why, and
+wait. A narrower change inside the ask needs no yes.
+
 ## A yes is one approver's own words about one subject (seed)
 
 A gate opens on a message an approver typed in this session naming the subject and saying yes, on their bare yes

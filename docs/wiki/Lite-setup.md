@@ -69,7 +69,7 @@ The diagram answers: where can one card stop?
 
 ```mermaid
 flowchart TD
-  a["Run the card skill<br/>with a card id"] --> b["Intake: premise, goal list, questions"]
+  a["Run the card skill<br/>with a card id"] --> b["Intake: premise, readiness, goal list, questions"]
   b --> c["You confirm the goal list"]
   c --> d["Slices, each checked"]
   d --> e["Independent QA pass<br/>qa-report.md"]
@@ -81,7 +81,8 @@ flowchart TD
 
 1. Run `/trampo-mode-card:card` and name the card, for example "run card demo-1". Paste the card's text when
    asked.
-2. It opens `sessions/demo-1/session.md`, checks the card's claims, cuts slices and asks its questions once.
+2. It opens `sessions/demo-1/session.md`, checks the card's claims, runs the readiness checks on the card, cuts
+   slices and asks its questions once, as one numbered list with a default on each.
    Confirm the goal list.
 3. A helper builds each slice test first; another checks it.
 4. An independent QA helper appends a pass to `sessions/demo-1/qa-report.md` and ends it with one line:

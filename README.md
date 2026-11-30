@@ -10,7 +10,7 @@
 <p align="center"><b>A way of working with AI coding agents that your team builds, and keeps, even when people leave.</b></p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.6.0-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-0.6.1-blue">
   <img alt="runs on" src="https://img.shields.io/badge/runs%20on-Claude%20Code-555">
   <img alt="licence" src="https://img.shields.io/badge/licence-Apache--2.0-green">
 </p>
@@ -215,8 +215,8 @@ The next session, by anyone, reads what this one wrote. More in [How it works](d
   person accepts. [Controllers and agents](docs/wiki/Controllers-and-agents.md)
 - [ ] **Unattended delivery for low-risk work.** [Roadmap](ROADMAP.md)
 
-Each part installs on its own. A tracker, a chat tool, a code host and monitoring are four slots the team fills with
-its own programs; until then each slot is a stub and the assistant asks a person to do that step.
+Each part installs on its own. A tracker, a chat tool, a code host, monitoring and an evidence store are five slots
+the team fills with its own programs; until then each slot is a stub and the assistant asks a person to do that step.
 [The parts](docs/wiki/The-parts.md) and [Slots and adapters](docs/wiki/Slots-and-adapters.md) say what each part
 needs.
 
@@ -226,7 +226,7 @@ flowchart TD
   runbooks["runbooks<br/>needs only core"]
   adhoc["mode-adhoc<br/>needs only core"]
   card["mode-card<br/>needs the tracker and code-host slots"]
-  triage["mode-triage<br/>monitoring slot optional"]
+  triage["mode-triage<br/>monitoring and evidence slots optional"]
   review["mode-review<br/>needs the code-host slot"]
   run["mode-run<br/>needs tracker, ask and code-host slots"]
   agents["mode-agents<br/>needs tracker, ask and code-host slots"]
@@ -255,7 +255,7 @@ flowchart TD
 
 ## Status
 
-Status: 0.6.0. The core, the person-run modes, epic runs, unattended agents and review, with a mock for each slot.
+Status: 0.6.1. The core, the person-run modes, epic runs, unattended agents and review, with a mock for each slot.
 Not yet published. Changes per version: [CHANGELOG.md](CHANGELOG.md). Planned next: [ROADMAP.md](ROADMAP.md).
 
 After an upgrade, update the marketplace, then each plugin you installed, then start a new session:
@@ -282,7 +282,7 @@ installed core.
 | [Several teams](docs/wiki/Several-teams.md) | more than one team on the same product, and what scale means here |
 | [Measured results](docs/wiki/Measured-results.md) | what was measured on the reference system, with its caveats |
 | [How it was built](docs/wiki/How-it-was-built.md) | how each practice was tried, and kept or dropped on the numbers |
-| [Slots and adapters](docs/wiki/Slots-and-adapters.md) | the four slots and how a team fills one |
+| [Slots and adapters](docs/wiki/Slots-and-adapters.md) | the five slots and how a team fills one |
 
 The reference docs: `core/constitution.md` (the core rules, each with what checks it), `core/protocols/`
 (`read.md`, `write.md`, `gates.md`, `slots.md`), `docs/parts.md`, `docs/agents.md`, `docs/principles.md`,

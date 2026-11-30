@@ -1662,3 +1662,37 @@ Known limits.
   skill that is, and that each calling mode declares the part. It cannot check a team's own copied mode file, which the team may have changed.
 - Planning's size proposals depend on the team's own calibration. The default house style has none, so a team
   that wants sizes it trusts adds its reference items to its own file.
+
+### 0.6.1 (2026-11-28): readiness for one card, seeded team rules, security hardening and two security reviews
+
+A workspace sets `core_version: 0.6.1`.
+
+| Item | Label | What it does |
+| --- | --- | --- |
+| Readiness runs for one card and for a draft | owner decision 2026-11-28 | Supersedes the 0.6.0 row "Readiness stays in the epic run mode". Card intake and each card triage draft get the capability checks, a one-item walk and one numbered ask; a full record only for a production data step, a new repository, role or secret, or an outside approval |
+| Readiness lives in the core | new | The card, agents and run modes all declare the core and none depends on the run mode, and the verdict is read by core code |
+| Code reads a verdict only from a run's own record | new | A worker may write its item's folder, so a Readiness block there is read by a person, never by dispatch, and a run is never named after one of its items |
+| Capability checks read and never write | restores the practice it was built from | Identity and scopes, a secret's existence, a read-only database user, permissions simulated as the runtime principal; what only a person may decide is sorted as a question before any default can match |
+| The owner's working rules are seeded team rules | owner decision 2026-11-28 | Writing, Delegation and Brevity ship active in the seed `constitution.md`, Brevity pointing to the core answer shape rather than restating it, with a made-up personal example in `people/` |
+| Only someone other than the author decides a review finding | new, security review of 0.6.0 | An author could otherwise reject the agent's findings on their own change and keep them from being raised again |
+| A held agent posts nothing | new, security review of 0.6.0 | A worker's report is a word the tick applies after its pause and damage checks, so a pause stops posting and no report is lost |
+| Nothing an agent keeps is within a worker's reach | new, security review of 0.6.0 | One function names every agent file, all under `.trampo/agents/`; a test runs every kind and fails if any file it writes is worker-writable |
+| A word belongs to its item by where it lives | new, security review of 0.6.0 | Words are read only from the item's own folder, the one per-item path in that worker's sandbox, so no check a worker could satisfy is needed |
+| Item ids that collide with tick records are refused | new, security review of 0.6.0 | One check refuses `agents`, `release-monitor`, agent names and run folders wherever an item enters a pool or gets a worker |
+| Hosts come from readiness, capped by the team's list | restores the practice it was built from | Each item's `## Hosts` line, within `run: allowed_domains`; one check in dispatch and the health check refuses a wildcard or a production host |
+| Worker credentials are proven, not just named | restores the practice it was built from | Must-pass and must-fail probes before any dispatch or agent start; a failure starts and claims nothing and is told once |
+| The worker guard ships in log mode | restores the practice it was built from | It flags what a refusal rail forbids and blocks only when the team says so, as the other gates began |
+| Evidence is a fifth slot | owner decision 2026-11-28 | One contract with a mock and a contract check; the stub refuses, so a team with no store gets a refusal, not a leak |
+| One list of slots | new | `slot.py` holds it; setup, the health check and the contract check read it |
+| The contract check watches adapter arguments | new | A sampled process table catches a credential in the arguments of a program an adapter starts, and never repeats the value |
+| The scope rule lives in the AGENTS.md and approval-gates seeds | new | It is prose with no check, so it is not a numbered core rule, and a team must not lose it by deleting its own constitution |
+| An agent's ownership is re-read before every tracker write | restores the practice it was built from | One helper is the only path for agent tracker writes; a test fails if a write path skips it |
+| Notices are metadata only | restores the practice it was built from | One line naming the sender; the ask contract check refuses a row with a body |
+| One sessions folder, one launcher | new, security review of this release | A unit held by one agent or an unfinished run is refused to every other |
+| The review evidence location is fixed at launch | new, security review of this release | The launch program names the worktree; a worker's word cannot point the unsandboxed tick anywhere else |
+| The release window waits on a deploy contract | new | The code-host contract gives no deploy rows and the tracker no item-to-change link, so the window still opens at the tick that sees the item done |
+| The trailing-ask check stays log-only | new | A question after a long answer is sometimes right, and a false block costs a turn |
+| A blocked share is told from the session skill | new | The skill names the owning session and the file ages; sync.py's output is unchanged |
+
+- Resolving a finding on the code host without a reply still counts it as accepted. It changes the counts only; recorded as a known limit.
+- The skip of the intake wait for an unattended worker is not built: it needs a verdict a worker cannot write.

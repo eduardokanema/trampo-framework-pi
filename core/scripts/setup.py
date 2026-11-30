@@ -35,11 +35,11 @@ from pathlib import Path
 import approval
 import common
 import event
+from slot import SLOTS
 from untrusted import shown
 
 CORE = Path(__file__).resolve().parent.parent
 KEY = 'setup'
-SLOTS = ('tracker', 'ask', 'code-host', 'monitoring')
 AGREE = 'Yes, go ahead with the setup.'
 # Lite: one person, the card mode and the runbooks part. Each default keeps every gate the full interview's recommended
 # answers keep for a person with no second reviewer: a change outside the workspace asks first, and the folders of the
@@ -218,7 +218,7 @@ def summary(ws, a):
     lines += [f"A file change outside the workspace waits for an approver: {'yes' if a.get('outside') == 'ask-first' else 'no'}",
               f"Ways of working to start with: {', '.join(a['modes']) or 'none chosen'}",
               f"The team's code repositories: {', '.join(a['repositories']) or 'none listed'}",
-              'Connections to the tracker, the chat, the code host and monitoring: '
+              'Connections to the tracker, the chat, the code host, monitoring and the evidence store: '
               + ('the practice versions that ship with the product' if a.get('slots') == 'mock' else 'not connected yet'),
               *([f"Folders on this machine where the assistant edits without asking: {', '.join(a['repositories'])}"]
                 if a.get('setup') == 'lite' else []),
@@ -296,9 +296,9 @@ def write_control_files(ws, a):
     extra += 'outside: ask-first\n' if a.get('outside') == 'ask-first' else ''
     (ws / 'workspace.yaml').write_text(text.rstrip('\n') + ('\n\n' + extra if extra else '\n'), encoding='utf-8')
 
-    rules = ''.join(f'- {r}\n' for r in a['rules']) or 'No team rules yet.\n'
+    rules = ''.join(f'- {r}\n' for r in a['rules'])
     const = (CORE / 'seeds' / 'constitution.md').read_text(encoding='utf-8').replace('<team name>', str(a['team']))
-    (ws / 'constitution.md').write_text(const.replace('No team rules yet.\n', rules), encoding='utf-8')
+    (ws / 'constitution.md').write_text(const + rules, encoding='utf-8')
     agents = ws / 'AGENTS.md'
     agents.write_text(agents.read_text(encoding='utf-8').replace('<team name>', str(a['team'])), encoding='utf-8')
     gates = (CORE / 'seeds' / 'memory' / 'shared' / 'approval-gates.md').read_text(encoding='utf-8').rstrip('\n') + '\n'

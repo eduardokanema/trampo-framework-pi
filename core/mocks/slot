@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""A file-backed stand-in for any of the four slots, for a simulated team, a trial run or a dry run of a mode.
+"""A file-backed stand-in for any slot, for a simulated team, a trial run or a dry run of a mode.
 
-Copy this one file to slots/tracker, slots/ask, slots/code-host and slots/monitoring: it answers as the slot it is
-named after. It keeps everything in one folder that every clone of the team shares: the path in the first line of
-slots/mock-home (relative to the workspace), or .trampo/mock in the workspace when that file is absent.
+Copy this one file to slots/tracker, slots/ask, slots/code-host, slots/monitoring and slots/evidence: it answers as the
+slot it is named after. It keeps everything in one folder that every clone of the team shares: the path in the first
+line of slots/mock-home (relative to the workspace), or .trampo/mock in the workspace when that file is absent.
 
 Who is acting is the git user name of the workspace it runs in. The verbs that start with sim- are not part of any
 slot's contract: they are the hands of the people and systems the simulation stands in for (a person answering in
@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STATES = ('open', 'in progress', 'in review', 'ready for release', 'done')
+FIRST_ITERATION = 'iteration 1'
 NOT_FILLED = 3
 
 
@@ -28,10 +29,14 @@ class Refused(Exception):
     pass
 
 
+def first_line(name):
+    named = Path('slots') / name
+    lines = named.read_text(encoding='utf-8').strip().splitlines()[:1] if named.is_file() else []
+    return lines[0].strip() if lines else ''
+
+
 def home():
-    named = Path('slots/mock-home')
-    first = named.read_text(encoding='utf-8').strip().splitlines()[:1] if named.is_file() else []
-    path = Path(first[0]) if first and first[0].strip() else Path('.trampo/mock')
+    path = Path(first_line('mock-home') or '.trampo/mock')
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -99,24 +104,33 @@ def need(args, n, usage):
 
 
 def tracker(verb, args):
+    mine = first_line('mock-project').upper() or 'W'
+
     def line(i):
         return {k: i[k] for k in ('id', 'state', 'assignee', 'title', 'needs')}
+
+    def ours(i):
+        return i['id'].rsplit('-', 1)[0] == mine
 
     with Store('tracker', {'seq': 0, 'items': {}}) as db:
         items = db['items']
 
         def item(key):
+            if key.rsplit('-', 1)[0] != mine:
+                raise Refused(f"{key} is outside the team's project {mine}: this tracker reads and writes only {mine} items")
             if key not in items:
                 raise Refused(f'there is no item {key}')
+            items[key].setdefault('iteration', '')
+            items[key].setdefault('blocked', False)
             return items[key]
         if verb == 'list':
             who, state = flag(args, '--assignee'), flag(args, '--state')
-            out(*[line(i) for i in items.values() if who in (None, i['assignee']) and state in (None, i['state'])])
+            out(*[line(i) for i in items.values() if ours(i) and who in (None, i['assignee']) and state in (None, i['state'])])
         elif verb == 'read':
             out(item(need(args, 1, 'tracker read <id>')[0]))
         elif verb == 'search':
             words = [w.lower() for w in args]
-            out(*[line(i) for i in items.values() if any(w in (i['title'] + ' ' + i['body']).lower() for w in words)])
+            out(*[line(i) for i in items.values() if ours(i) and any(w in (i['title'] + ' ' + i['body']).lower() for w in words)])
         elif verb in ('claim', 'assign', 'move'):
             i = item(need(args, 1, f'tracker {verb} <id> ...')[0])
             if verb == 'move':
@@ -124,11 +138,18 @@ def tracker(verb, args):
                 if state not in STATES:
                     raise Refused(f'{state!r} is not a state. The states are: {", ".join(STATES)}')
                 i['state'] = state
+            elif verb == 'assign':
+                i['assignee'] = ' '.join(need(args, 2, 'tracker assign <id> <who>')[1:])
             else:
-                i['assignee'] = me() if verb == 'claim' else ' '.join(need(args, 2, 'tracker assign <id> <who>')[1:])
-                i['state'] = 'in progress' if verb == 'claim' and i['state'] == 'open' else i['state']
+                i['assignee'] = me()
+                i['state'] = 'in progress' if i['state'] == 'open' else i['state']
+                i['iteration'] = db.get('iteration', FIRST_ITERATION)
+                i['blocked'] = False
             i['history'].append({'by': me(), 'at': now(), 'state': i['state'], 'assignee': i['assignee']})
-            out(line(i))
+            if verb == 'claim':
+                out({**line(i), 'iteration': i['iteration'], 'blocked': i['blocked']})
+            else:
+                out(line(i))
         elif verb == 'comment':
             key, path = need(args, 2, 'tracker comment <id> <file>')
             i = item(key)
@@ -139,12 +160,16 @@ def tracker(verb, args):
             if not fields.get('title'):
                 raise Refused('the draft needs a "title:" line, then a blank line, then the body')
             db['seq'] += 1
-            key = f"{fields.get('project', 'W').upper()}-{db['seq']}"
+            key = f"{mine}-{db['seq']}"
             state = fields.get('state', 'open').lower()
             items[key] = {'id': key, 'title': fields['title'], 'body': body, 'state': state if state in STATES else 'open',
                           'assignee': fields.get('assignee', ''), 'needs': fields.get('needs', '').replace(',', ' ').split(),
+                          'iteration': '', 'blocked': fields.get('blocked', '').lower() in ('yes', 'true'),
                           'created_by': me(), 'comments': [], 'history': [{'by': me(), 'at': now(), 'state': state}]}
             out({'id': key})
+        elif verb == 'sim-iteration':
+            need(args, 1, 'tracker sim-iteration <name>')
+            db['iteration'] = ' '.join(args)
         else:
             return NOT_FILLED
 
@@ -315,7 +340,42 @@ def monitoring(verb, args):
             return NOT_FILLED
 
 
-SLOTS = {'tracker': tracker, 'ask': ask, 'code-host': code_host, 'monitoring': monitoring}
+def evidence(verb, args):
+    blobs = home() / 'evidence'
+    with Store('evidence', {'keys': {}}) as db:
+        if verb == 'put':
+            path, subject = need(args, 2, 'evidence put <file> <subject>')
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', subject) or '..' in subject:
+                raise Refused(f'{subject!r} is not a subject: give the card or incident id the file belongs to')
+            try:
+                data = Path(path).read_bytes()
+            except OSError:
+                raise Refused(f'{path} cannot be read: give the file to keep')
+            sha = hashlib.sha256(data).hexdigest()
+            blobs.mkdir(exist_ok=True)
+            (blobs / sha).write_bytes(data)
+            key = f'{subject}/{Path(path).name}'
+            versions = db['keys'].setdefault(key, [])
+            versions.append({'version': str(len(versions) + 1), 'sha256': sha, 'by': me(), 'at': now()})
+            out({'key': key, 'version': versions[-1]['version'], 'sha256': sha})
+        elif verb == 'get':
+            key, version, path = need(args, 3, 'evidence get <key> <version> <file>')
+            found = [v for v in db['keys'].get(key, []) if v['version'] == version]
+            if not found:
+                raise Refused(f'{key} has no version {version}')
+            try:
+                with open(path, 'xb') as fh:
+                    fh.write((blobs / found[0]['sha256']).read_bytes())
+            except FileExistsError:
+                raise Refused(f'{path} already exists: get never writes over a file')
+            except OSError:
+                raise Refused(f'{path} cannot be written: give a new file in a folder that exists')
+            out({'key': key, 'version': version, 'sha256': found[0]['sha256']})
+        else:
+            return NOT_FILLED
+
+
+SLOTS = {'tracker': tracker, 'ask': ask, 'code-host': code_host, 'monitoring': monitoring, 'evidence': evidence}
 
 
 def main(argv):

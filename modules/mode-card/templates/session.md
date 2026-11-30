@@ -21,6 +21,15 @@
 
 <`confirmed`, or the list of discrepancies and the reference of the comment that reported them.>
 
+## Readiness
+
+<From the `readiness` skill, on this card alone: each capability check with its command and result, then the walk's
+remaining questions, which go in the open questions below. Under a run or from an approved draft, cite its rows and ask
+nothing they answer. A production data step, a new repository, role or secret, or an approval from outside the team
+needs the full `sessions/<card>/readiness.md` instead, and this block points to it.>
+
+Verdict: <READY, nothing needed from the owner | READY, the open questions answered | NOT READY, what is missing>
+
 ## Open questions (intake)
 
 | # | Question | Recommended answer | Decision |
@@ -54,6 +63,14 @@ the last check), REVIEWED (with each finding's verdict) and FINDING for the rest
 
 | Time UTC | Gate | Repository | Base | Head | Verdict | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
+
+## Evidence store
+
+<One row per file derived from production, kept with `slot.py . evidence put`, copied from the row it printed. Never
+the file itself.>
+
+| What | Key | Version | sha256 |
+| --- | --- | --- | --- |
 
 ## Interaction log
 

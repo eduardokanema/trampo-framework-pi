@@ -420,6 +420,13 @@ class GateOverAnEmptySlot(Case):
         self.put('slots/ask', '#!/bin/sh\nexec mail-desk "$@"\n')
         self.assertEqual(self.said(), [])
 
+
+class GateOverTheEvidenceSlot(Case):
+    extra = GATES + '  keep a capture: slot\\.py \\S+ evidence put\n'
+
+    def test_every_slot_the_runner_knows_is_read_for_an_empty_slot_under_a_gate(self):
+        self.assertTrue(any('evidence slot is not filled in' in w for w in doctor.check(self.ws)[1]))
+
     def test_setup_writes_a_pattern_only_over_a_command_that_exists(self):
         setup = (Path(hooks.__file__).parent.parent / 'skills/setup/SKILL.md').read_text()
         self.assertIn('a pattern that can never match', ' '.join(setup.split()))

@@ -12,13 +12,13 @@ Read the brief and the item, then the whole diff, then what was already said bef
 
 ## Evidence rules (enforced by `review_check.py`)
 
-1. Anchored at head: the path exists, the lines are in the file at head.
+1. Anchored at head: the path is a file inside the worktree, reached without a link and at most 8 MB (the other end of a cross-file defect too), and the lines are in the file at head.
 2. Quoted: the quote is the cited lines' text.
 3. Near the change: within 10 lines of a hunk, or naming the other end of a cross-file defect.
 4. Absence is proven by a search: any claim that something is not there carries the command and its result.
 5. A defect, not a preference. A suggested fix is optional and traced before it is given.
-6. A finding refuted on code that has not changed since is never raised again.
-7. A finding that repeats an open one (same path and category, within 3 lines) is not raised.
+6. A finding refuted on code that has not changed since is never raised again, unless it is a security finding.
+7. A finding that repeats an open one (same path and category, within 3 lines) is not raised, unless it is a security finding.
 8. The team's suppressions (`memory/review/suppressions.md`) drop or downgrade a class people rejected before, never a security finding.
 
 ## Severity and volume

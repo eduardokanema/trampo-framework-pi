@@ -23,25 +23,32 @@ def core_version():
 
 
 def parse_yaml(text):
-    """The subset workspace.yaml uses: scalars, one level of nested maps, and lists of scalars."""
-    out, key = {}, None
+    """The subset workspace.yaml uses: scalars, one level of nested maps, lists of scalars, and a list of scalars under
+    a key of a nested map."""
+    out, key, sub = {}, None, None
     for raw in text.splitlines():
         line = raw.split(' #', 1)[0].rstrip()
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         if not line.startswith(' '):
             k, _, v = line.partition(':')
-            key, v = k.strip(), v.strip()
+            key, sub, v = k.strip(), None, v.strip()
             out[key] = scalar(v) if v else None
         elif line.strip().startswith('- '):
+            item = scalar(line.strip()[2:].strip())
+            nested = out.get(key) if isinstance(out.get(key), dict) else {}
+            if sub in nested and (nested[sub] == '' or isinstance(nested[sub], list)):
+                nested[sub] = [*(nested[sub] or []), item]
+                continue
             if not isinstance(out.get(key), list):
                 out[key] = []
-            out[key].append(scalar(line.strip()[2:].strip()))
+            out[key].append(item)
         else:
             if not isinstance(out.get(key), dict):
                 out[key] = {}
             k, _, v = line.strip().partition(':')
-            out[key][k.strip()] = scalar(v.strip())
+            sub = k.strip()
+            out[key][sub] = scalar(v.strip())
     return out
 
 

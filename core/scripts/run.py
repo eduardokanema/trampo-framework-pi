@@ -11,8 +11,11 @@
   run.py --ws W --run R follow                  move each tracker item to the state its last phase earns
   run.py --ws W --run R rails                   the rules a controller keeps, as the start hook says them
 
-R is an epic run or, for a single item worked by one session, the item's own key. The files are
-sessions/<R>/run-ledger.md, phase-log.md and blockers.md.
+R names the run, never one of its items: a worker may write sessions/<item>/, so plan, write and dispatch refuse a
+run named after an item, and an item whose folder holds a run. The files are sessions/<R>/run-ledger.md, phase-log.md
+and blockers.md. Dispatch needs `Verdict: READY` (or READY FOR the item) on the first line of sessions/<R>/readiness.md,
+and a line under its `## Hosts` naming the hosts the item dials: the worker gets those and no others. Every credential
+probe under `run:` in workspace.yaml must hold first (credentials_unproven).
 
 A batch is JSON, {"message": "<commit subject>", "records": [...]}, each record one of:
   {"op": "block", "missing": .., "items": .., "owner": .., "resume": .., "ask": ..}   a new blocker row; ask optional
@@ -30,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -203,6 +207,7 @@ def apply(run, batch):
             item, given = str(r.get('item') or ''), r.get('set') or {}
             if not re.fullmatch(r'[\w.-]+', item) or not isinstance(given, dict) or any(k not in LEDGER_CELLS for k in given):
                 raise Refused(f"{where}: an item record sets some of {', '.join(LEDGER_CELLS)}")
+            apart(run, item)
             ledger.setdefault(item, dict.fromkeys(LEDGER_CELLS, '')).update({k: cell(v) for k, v in given.items()})
         else:
             raise Refused(f'record {n}: op is one of block, edit, move, item')
@@ -230,9 +235,70 @@ def slot_rows(ws, slot, *args):
     return rows
 
 
+# an id passed to a program as one argument: never an option (a leading -), a path (a /) or more than one word
+ITEM_ID = re.compile(r'[\w#][\w.#:-]*')
+# the folders under sessions/ that agents keep for themselves; folded, as a filesystem that ignores case would
+TICK_RECORDS = ('agents', 'release-monitor')
+
+
+def collides(ws, item, agent=None, run=None):
+    """Why the worker on this item, which may write sessions/<item>/, would write there what a tick or a run keeps, or what
+    another launcher's worker writes there, or None. `agent` or `run` names who asks, whose own units are its own. The one
+    check for every place an item enters a pool or gets a worker: one folder belongs to one launcher at a time."""
+    item = str(item)
+    if not ITEM_ID.fullmatch(item):
+        return f'{shown(item, 60)!r} could read as an option or a path, so it is never passed to a program'
+    if item.casefold() in TICK_RECORDS:
+        return f'sessions/{item}/ holds what the agents keep for themselves'
+    if (Path(ws) / 'agents' / f'{item}.yaml').is_file():
+        return f'sessions/{item}/ is named after the agent {item}'
+    if item != run and (Path(ws) / 'sessions' / item / 'run-ledger.md').is_file():
+        return f'sessions/{item}/ holds the records of a run'
+    return held(ws, item, agent, run)
+
+
+def held(ws, item, agent, run):
+    """The other launcher whose worker may write sessions/<item>/, as a reason, or None: either worker could leave words there
+    that the other's tick or controller would read as its own."""
+    import agent as agents
+    for f in sorted((Path(ws) / 'agents').glob('*.yaml')):
+        if f.stem == agent:
+            continue
+        try:
+            if item in agents.holds(ws, f.stem):
+                return f'sessions/{item}/ belongs to the agent {f.stem}, whose worker writes it'
+        except agents.Damaged:
+            return f'sessions/{item}/ may belong to the agent {f.stem}, whose state cannot be read'
+    for f in sorted((Path(ws) / 'sessions').glob('*/run-ledger.md')):
+        try:
+            other = Run(ws, f.parent.name)
+        except Refused:
+            continue
+        if other.name != run and item in other.ledger() and other.phases().get(item, 'Open') not in ('Open', 'Abandoned', *PERSONS):
+            return f'sessions/{item}/ belongs to the run {other.name}, whose worker writes it'
+    return None
+
+
+def apart(run, item):
+    """A worker may write sessions/<item>/, so no run keeps its records there: they hold the verdict and the phase log
+    that let a worker start. Names are folded, as a filesystem that ignores case would fold them."""
+    if item.casefold() == run.name.casefold():
+        raise Refused(f'the run {run.name} is named after its item {item}: the worker on {item} may write sessions/{item}/, so it '
+                      'could write its own readiness verdict, ledger and phase log there. Name the run differently, for example '
+                      f'{item}-run')
+    why = collides(run.ws, item, run=run.name)
+    if why:
+        raise Refused(f'{why}, and the worker on {item} may write that folder: rename the item or hand it to a person')
+    why = collides(run.ws, run.name, run=run.name)
+    if why:
+        raise Refused(f'the run {run.name} keeps its verdict and phase log in sessions/{run.name}/, but {why}: name the run '
+                      'differently')
+
+
 def plan(run, items):
     ledger = run.ledger()
     for item in items:
+        apart(run, item)
         rows = slot_rows(run.ws, 'tracker', 'read', item)
         if not rows:
             raise Refused(f'{item} could not be read from the tracker slot: fill the slot, or write its ledger row with an item record')
@@ -293,20 +359,112 @@ def gates_seen(ws, item):
     return 'gate hook not seen in its session'
 
 
-def bind(worktree, ws, run, item):
-    """Tie a worktree outside the workspace to it, in the machine's own folder, where no checkout can carry it."""
+def bind(worktree, ws, run, item, hosts=()):
+    """Tie a worktree outside the workspace to it, in the machine's own folder, where no checkout can carry it. The hosts
+    dispatch gave the worker go with it, so the spawn check compares a start with what dispatch decided."""
     real = Path(worktree).resolve()
     f = common.config_dir() / 'bound' / hashlib.sha256(str(real).encode()).hexdigest()[:24]
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({'worktree': str(real), 'workspace': str(Path(ws).resolve()), 'run': run, 'item': item}), encoding='utf-8')
+    f.write_text(json.dumps({'worktree': str(real), 'workspace': str(Path(ws).resolve()), 'run': run, 'item': item,
+                             'hosts': list(hosts)}), encoding='utf-8')
 
 
-def sandbox(ws, item, tree):
+def worker_config(ws):
+    """`run:` in the team's agreed copy of workspace.yaml: what every worker, a run's or an agent's, is started under."""
+    cfg = approval.approved_config(ws).get('run')
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def hosts_of(cfg, key):
+    return [h.strip().lower() for h in common.listed(cfg, key) if h.strip()]
+
+
+def host_problems(cfg):
+    """Why the team's host list could hand a worker a host it must never reach: a wildcard, or a host on or under one on
+    the production list. The one check dispatch and the health check share."""
+    banned = [b.split(':')[0].removeprefix('*.') for b in hosts_of(cfg, 'forbidden_domains')]
+    out = []
+    for h in hosts_of(cfg, 'allowed_domains'):
+        name = h.split(':')[0]
+        if '*' in h:
+            out.append(f'run: allowed_domains lists {h}, a wildcard: list each host a worker dials by its full name')
+        elif any(name == b or name.endswith('.' + b) for b in banned):
+            out.append(f'run: allowed_domains lists {h}, which is on the production list (run: forbidden_domains): no worker '
+                       'reaches it')
+    return out
+
+
+CREDENTIAL_VAR = re.compile(r'([A-Za-z_]\w*)=(.*)')
+PROBE_SECONDS = 60
+
+
+def credential_env(cfg):
+    """(the variables every worker starts with, the lines under run: credential_env that are not NAME=value)."""
+    env, bad = {}, []
+    for line in common.listed(cfg, 'credential_env'):
+        m = CREDENTIAL_VAR.fullmatch(line.strip())
+        if m:
+            env[m.group(1)] = m.group(2)
+        else:
+            bad.append(f'run: credential_env holds "{shown(line, 60)}", which is not NAME=value: no worker starts until a person '
+                       'fixes it')
+    return env, bad
+
+
+def team_problems(cfg):
+    """What in the team's worker settings no worker may start under. The one check dispatch, an agent's start and the
+    health check share."""
+    env, bad = credential_env(cfg)
+    if env and not (common.listed(cfg, 'probe_must_pass') and common.listed(cfg, 'probe_must_fail')):
+        bad.append('run: credential_env is proven by nothing: list a probe under run: probe_must_pass (the worker credentials '
+                   'reach the test account) and one under run: probe_must_fail (they do not reach a production one)')
+    return host_problems(cfg) + bad
+
+
+def credentials_unproven(ws):
+    """Why no worker may start now, run by a dispatch and by an agent before every start. Each probe runs from the
+    workspace with the worker's credential environment: a must-pass one exits 0, a must-fail one exits non-zero, and
+    one that cannot run proves neither."""
+    cfg = worker_config(ws)
+    bad = team_problems(cfg)
+    if bad:
+        return bad
+    env = {**os.environ, **credential_env(cfg)[0]}
+    for key, meaning in (('probe_must_pass', 'the worker credentials do not reach the test account'),
+                         ('probe_must_fail', 'the worker credentials reach what they must never reach')):
+        for probe in common.listed(cfg, key):
+            try:
+                code = subprocess.run(shlex.split(probe), cwd=ws, env=env, capture_output=True, timeout=PROBE_SECONDS,
+                                      stdin=subprocess.DEVNULL).returncode
+            except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+                bad.append(f'the probe "{shown(probe, 80)}" under run: {key} could not run ({type(e).__name__}), so it proves '
+                           'nothing: no worker starts until it runs')
+                continue
+            if (code == 0) != (key == 'probe_must_pass'):
+                bad.append(f'{meaning}: the probe "{shown(probe, 80)}" under run: {key} exited {code}')
+    return bad
+
+
+HOSTS = '## Hosts'
+
+
+def item_hosts(run, item):
+    """The hosts the run's readiness record lists for the item under its Hosts heading, or None when no line names it."""
+    f = run.dir / 'readiness.md'
+    part = re.search(rf'(?ms)^{HOSTS}\s*$(.*?)(?=^## |\Z)', f.read_text(encoding='utf-8') if f.is_file() else '')
+    for line in (part.group(1) if part else '').splitlines():
+        m = re.fullmatch(r'\s*[-*]?\s*(\S+?):(?:\s+(.*))?', line.rstrip())
+        if m and m.group(1) == item:
+            said = [h.lower() for h in re.split(r'[\s,]+', m.group(2) or '') if h]
+            return [] if said == ['none'] else said
+    return None
+
+
+def sandbox(ws, item, tree, hosts=()):
     """The sandbox a worker on this item runs in. The spawn check compares a start's settings with this, so a file
     edited after dispatch wrote it starts nothing."""
     ws, tree = Path(ws).resolve(), Path(tree)
-    cfg = common.config(ws).get('run')
-    domains = common.listed(cfg, 'allowed_domains') if isinstance(cfg, dict) else []
+    keys = common.listed(worker_config(ws), 'credential_dirs')
     ok, gitdir = common.git(tree, 'rev-parse', '--path-format=absolute', '--git-dir')
     ok2, shared = common.git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     git_paths = [gitdir, *(f'{shared}/{d}' for d in ('objects', 'refs', 'logs'))] if ok and ok2 else []
@@ -315,13 +473,14 @@ def sandbox(ws, item, tree):
     state = common.state_dir(ws)
     return {'enabled': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False,
             'filesystem': {'allowWrite': [str(tree), str(ws / 'sessions' / item), *git_paths, str(ws / 'telemetry' / 'events'), str(state)],
-                           'denyWrite': ['~/.ssh', str(state / 'ask')]},
-            'network': {'strictAllowlist': True, 'allowLocalBinding': True, 'allowedDomains': domains}}
+                           'denyWrite': ['~/.ssh', str(state / 'ask'), *keys], 'denyRead': keys},
+            'network': {'strictAllowlist': True, 'allowLocalBinding': True, 'allowedDomains': list(hosts)}}
 
 
-def settings(ws, item, tree):
+def settings(ws, item, tree, hosts=()):
     """The whole settings file of a worker's start. The spawn check compares the file with this, key for key."""
-    return {'sandbox': sandbox(ws, item, tree)}
+    env = credential_env(worker_config(ws))[0]
+    return {'sandbox': sandbox(ws, item, tree, hosts), **({'env': env} if env else {})}
 
 
 def work_area(ws, worktree):
@@ -358,15 +517,33 @@ def work_area(ws, worktree):
     return tree
 
 
+def unready(run, item):
+    """Why the run's readiness record holds no READY verdict for the item, or None when it does."""
+    full = run.dir / 'readiness.md'
+    line = (full.read_text(encoding='utf-8').splitlines() or [''])[0] if full.is_file() else ''
+    if re.search(r'Verdict:\s*READY(?! FOR)|Verdict:\s*READY FOR\b.*\b' + re.escape(item) + r'\b', line):
+        return None
+    return (f'sessions/{run.name}/readiness.md does not say "Verdict: READY" for {item} on its first line: run the readiness '
+            'skill and get the person\'s answers before the first dispatch')
+
+
 def dispatch(run, item, brief, worktree):
+    apart(run, item)
     ledger = run.ledger()
     if item not in ledger:
         raise Refused(f'{item} is not in the run ledger: plan it first')
-    ready = run.dir / 'readiness.md'
-    first = ready.read_text(encoding='utf-8').splitlines()[:1] if ready.is_file() else ['']
-    if not re.search(r'Verdict:\s*READY(?! FOR)|Verdict:\s*READY FOR\b.*\b' + re.escape(item) + r'\b', first[0]):
-        raise Refused(f'sessions/{run.name}/readiness.md does not say "Verdict: READY" for {item} on its first line: run the '
-                      'readiness skill and get the person\'s answers before the first dispatch')
+    why = unready(run, item)
+    if why:
+        raise Refused(why)
+    hosts = item_hosts(run, item)
+    if hosts is None:
+        raise Refused(f'sessions/{run.name}/readiness.md lists no hosts for {item} under {HOSTS}: one line "- {item}: <host>, '
+                      f'<host>" naming the hosts its work dials and no more, or "- {item}: none"')
+    team = hosts_of(worker_config(run.ws), 'allowed_domains')
+    bad = [f'{h} is not under run: allowed_domains: an approver lists it there first, or the readiness line drops it'
+           for h in hosts if h not in team]
+    if bad:
+        raise Refused('; '.join(bad))
     if run.phases().get(item, 'Open') not in ('Open', 'parked'):
         raise Refused(f'{item} is at {run.phases()[item]}: a worker already has it. Send it back to that worker')
     waits = run.waiting_on(item)
@@ -381,15 +558,19 @@ def dispatch(run, item, brief, worktree):
         raise Refused(f'the brief still says "{loose.group(0)}": a worker cannot ask, so every open point is settled in the '
                       'readiness record before it starts')
     tree = work_area(run.ws, worktree)
-    bind(tree, run.ws, run.name, item)
+    unproven = credentials_unproven(run.ws)
+    if unproven:
+        raise Refused('; '.join(unproven))
+    bind(tree, run.ws, run.name, item, hosts)
     work = run.dir / 'workers'
     work.mkdir(parents=True, exist_ok=True)
     (run.ws / 'sessions' / item).mkdir(parents=True, exist_ok=True)
     record = (run.ws / 'sessions' / item).resolve()
-    (work / f'{item}.settings.json').write_text(json.dumps(settings(run.ws, item, tree), indent=1), encoding='utf-8')
+    (work / f'{item}.settings.json').write_text(json.dumps(settings(run.ws, item, tree, hosts), indent=1), encoding='utf-8')
     goal = (f'/goal Read {Path(brief).resolve()} as a file and do what it says. Done when the end state under "Done when" in '
             'that file is stated in this conversation with its evidence, or a clean park is stated: what is missing, who owns '
-            'it, and the observable condition that resumes it.')
+            'it, and the observable condition that resumes it. A refused command is a park: name the exact command, and never reach '
+            'its effect another way.')
     (work / f'{item}.goal').write_text(goal + '\n', encoding='utf-8')
     # a start typed inside a session inherits the mark of a child session, and a worker so marked saves no transcript
     return ('env -u CLAUDE_CODE_CHILD_SESSION claude --bg "$(cat ' + str(work / f'{item}.goal') + ')" --permission-mode bypassPermissions --disallowed-tools '

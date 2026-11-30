@@ -23,7 +23,11 @@ Every material claim, with what settled it. Keep the refuted rows: they are why 
 
 ## Evidence store
 
-<References to anything kept outside git. No names of real people.>
+<One row per file kept with `slot.py . evidence put`, copied from the row it printed. Never the file itself, and no
+names of real people.>
+
+| What | Key | Version | sha256 |
+| --- | --- | --- | --- |
 
 ## Ruled out
 

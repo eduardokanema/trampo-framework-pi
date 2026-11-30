@@ -178,6 +178,21 @@ class NeedsYou(Case):
         self.assertIsNone(self.stop(SHAPED.format(items='1. Should I send it?')))
 
 
+class TrailingAsk(Case):
+    stop = NeedsYou.stop
+    LONG = 'Detail of the work. ' * 90
+
+    def test_a_long_answer_ending_on_a_question_is_logged_and_never_blocks(self):
+        self.assertIsNone(self.stop(self.LONG + '\n\nShould I go ahead with the second option?'))
+        rows = [json.loads(l) for l in (common.state_dir(self.ws) / 'hook-log.jsonl').read_text().splitlines()]
+        self.assertEqual([(r['hook'], r['verdict'], r['blocked']) for r in rows], [('needs-you', 'trailing-ask', False)])
+
+    def test_a_short_answer_or_one_not_ending_on_a_question_leaves_no_row(self):
+        self.stop('Should I go ahead?')
+        self.stop(self.LONG + '\n\nDone.')
+        self.assertFalse((common.state_dir(self.ws) / 'hook-log.jsonl').exists())
+
+
 class Index(Case):
     def test_the_start_says_the_category_routes_and_each_gate_rule(self):
         (self.ws / 'memory.md').write_text('# Memory\n\nintro\n\n## Categories\n\n| Category | Index | Read trigger |\n| --- | --- | --- |\n'
@@ -208,6 +223,43 @@ class Seeds(Case):
     def test_a_workspace_made_from_the_seeds_is_healthy_and_pins_the_running_core(self):
         self.assertEqual(doctor.check(self.seeded()), ([], []))
         self.assertEqual(str(common.config(self.ws)['core_version']), common.core_version())
+
+    def test_the_seeded_constitution_carries_the_writing_delegation_and_brevity_rules(self):
+        text = ' '.join((SEEDS / 'constitution.md').read_text().split())
+        self.assertNotIn('No team rules yet', text)
+        for words in ('**Writing:**', '**Delegation:**', '**Brevity:**', 'three or more file reads', 'Needs you', 'Answer shape'):
+            self.assertIn(words, text)
+        self.assertEqual([c for c in text if c in '\u2013\u2014'], [])
+
+    def flat(self, rel):
+        return ' '.join((HERE.parent / rel).read_text().split())
+
+    def test_the_comment_rule_is_a_seeded_review_standard(self):
+        text = self.flat('seeds/memory/review/standards.md')
+        for words in ('## std-01', 'no comment', 'why, never what', 'change narration', 'restate', 'falsif'):
+            self.assertIn(words, text)
+
+    def test_the_answer_rules_sit_where_they_are_read(self):
+        agents, constitution = self.flat('seeds/AGENTS.md'), self.flat('seeds/constitution.md')
+        for words in ('answerable from the message alone', 'never contradict', 'carries its claim', 'positively',
+                      'look-alike', 'debugging journey', 'confidence', 'full absolute path', 'time zone',
+                      'unscheduled', 'a named workflow stage is not a stop'):
+            self.assertIn(words, (agents + ' ' + constitution).lower())
+        for rel in ('seeds/AGENTS.md', 'seeds/constitution.md', 'seeds/memory/review/standards.md'):
+            self.assertEqual([c for c in (HERE.parent / rel).read_text() if c in '\u2013\u2014'], [], rel)
+
+    def test_the_seeded_workspace_declares_the_time_zone_people_read_times_in(self):
+        self.seeded()
+        self.assertIn('timezone', common.config(self.ws))
+
+    def test_the_people_example_exists_is_pointed_to_and_is_no_real_person(self):
+        example = (SEEDS / 'people' / 'example.md').read_text()
+        self.assertIn('example', example.splitlines()[0].lower())
+        for words in ('report shape', 'pacing', 'words to avoid', 'never whether'):
+            self.assertIn(words, example.lower())
+        self.assertEqual([c for c in example if c in '\u2013\u2014'], [])
+        self.assertIn('example.md', (SEEDS / 'people' / 'README.md').read_text())
+        self.assertEqual(doctor.check(self.seeded()), ([], []))
 
     def test_the_seeds_carry_the_four_categories_the_registers_and_the_refusals(self):
         for rel in ('memory.md', 'memory/shared/shared.md', 'memory/dev/dev.md', 'memory/support/support.md', 'memory/review/review.md',
@@ -298,7 +350,7 @@ class Release(unittest.TestCase):
     ROOT = HERE.parent.parent
 
     def test_the_version_is_one_number_in_every_manifest_and_the_seed(self):
-        self.assertEqual(testenv.VERSION, '0.6.0')
+        self.assertEqual(testenv.VERSION, '0.6.1')
         self.assertIn(f'core_version: {testenv.VERSION}\n', (SEEDS / 'workspace.yaml').read_text())
         self.assertIn(f'Status: {testenv.VERSION}', (self.ROOT / 'README.md').read_text())
 

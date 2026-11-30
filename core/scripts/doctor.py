@@ -13,6 +13,7 @@ from pathlib import Path
 
 import common
 from common import config, listed, load_events, path_problem
+from slot import SLOTS
 from untrusted import shown, suggest
 
 SYNC_ROOT_MARKERS = ('/dropbox', '/onedrive', '/library/cloudstorage/', '/mobile documents/', '/google drive', '/icloud')
@@ -115,9 +116,10 @@ def check_journal(ws, events, rebuild):
 def check_file_types(ws):
     """Files git would take that the workspace never keeps by default. Only what the ignore file lets through is named."""
     ok, out = common.git(ws, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', *(f'*.{x}' for x in NOT_FOR_GIT))
-    return [f'{shown(p, 120)}: documents, archives, screenshots and recordings never go into git by default. Keep it in the '
-            'team\'s evidence store and commit only a reference, add its type to .gitignore, or, when it is meant for the '
-            'workspace, a person says so and adds it by name' for p in out.split('\0') if ok and p]
+    return [f'{shown(p, 120)}: documents, archives, screenshots and recordings never go into git by default. Put one derived '
+            'from production in the evidence slot (slot.py . evidence put <file> <subject>) and commit only the row it prints, '
+            'add its type to .gitignore, or, when it is meant for the workspace, a person says so and adds it by name'
+            for p in out.split('\0') if ok and p]
 
 
 def check_incidents(ws):
@@ -184,7 +186,7 @@ def extra_checks(ws, cfg, events, files):
             fails.append(f'gated_commands: "{shown(g, 80)}" has no pattern the hook can read, so it gates nothing: a person writes '
                          'the pattern over the words of the command that performs the action, or removes the line')
             continue
-        for slot in ('tracker', 'ask', 'code-host', 'monitoring'):
+        for slot in SLOTS:
             f = Path(ws) / 'slots' / slot
             if 'slot' in pattern and slot in pattern and (not f.is_file() or 'is not filled in' in f.read_text(encoding='utf-8', errors='ignore')):
                 warns.append(f'the gated action "{shown(g, 80)}" is written over the {slot} slot, and the {slot} slot is not filled in: '
@@ -295,6 +297,8 @@ def check(ws, rebuild=False):
             pass
     fails += check_incidents(ws)
     fails += check_reviews(ws, events, files)
+    import run
+    fails += run.team_problems(cfg.get('run') if isinstance(cfg.get('run'), dict) else {})
     f2, w2 = extra_checks(ws, cfg, events, files)
     f3, w3, parts = part_checks(ws)
     if (ws / 'runbooks').is_dir() and 'trampo-runbooks' not in parts:

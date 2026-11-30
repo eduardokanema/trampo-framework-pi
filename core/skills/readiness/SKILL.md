@@ -1,0 +1,99 @@
+---
+name: readiness
+description: Before work starts, collect from the owner every decision, access, value and approval the work will need to reach done, in one numbered list with a default on each, so nobody is asked again mid-work. Runs before an epic run, at a card's intake, on a draft before it is shown for approval, and when a run finds a gap. Use for "is this run ready", "is this card ready", "what do you need from me", "ask me everything now".
+---
+
+# Readiness: ask once, then work to done
+
+**Argument:** a run, one item (a card at its intake) or a draft (before it is shown for approval). Add `mid-run` when a
+run already going finds a gap.
+
+Every open point ends as one of three: **answered** (a fact with the command that read it, or the owner's words),
+**default accepted** (the owner saw it in the ask and did not object), or a **named gate** (a person's later action:
+who, what starts it, what they receive, what the work does meanwhile). "To confirm", "assumed", "not verified" and
+"TBC" are not states. A point no worker reaches goes under Left out, with the reason.
+
+## 1. Look up, then prove
+
+Facts are looked up, never asked: the items and their done conditions, earlier decisions on the same subject, the
+standing grants in `memory/shared/grants.md` (a grant is an answer already), the runbooks, and each repository's
+pipeline definition (which branch deploys where, and whether a manual step gates it).
+
+Then prove each capability the work needs with a check that reads and never writes. Keep the command and its result.
+
+| Need | Check |
+| --- | --- |
+| A token or an identity can do a write | read its identity and scopes, never a trial write |
+| The running code can get a secret | a secret's existence, under the runtime identity, never its value; its shape by prefix or length at most |
+| A database user the work connects as | its grants, proven read-only, never the owner of the schema |
+| Every principal can take every action the work takes | permissions simulated as the runtime principal, one action at a time, with any organisation-wide policy read |
+| A resource, a repository or a host exists and answers | the read, list or describe call for it, or its status code |
+| The tracker | whose identity it acts as, and which moves the item allows |
+| A worker's cloud or service credentials | the probes under `run: probe_must_pass` exit 0 and those under `run: probe_must_fail` exit non-zero, run with `run: credential_env`; dispatch runs them again before every start |
+| The hosts each item's work dials | each is listed under `run: allowed_domains` in `workspace.yaml`, and the health check names no wildcard and no host on `run: forbidden_domains` |
+
+A value no command can read is a gate whose proof is its first use. A failed check is not a question: it is a gate
+with an owner, and the items behind it do not start. Never ask permission for something not yet shown possible.
+
+## 2. Walk to done
+
+Walk each item from its first step to its last acceptance point, and past the review request: the test deploy, test
+data and sign-ins, an outside party, the approval of a text or a design, the merge, the release, a production data
+step, the check after release, the move to done. At every step ask what the work needs that it cannot create, read or
+decide itself, one row per need. A step a person owns names who does it, from which runbook, and what starts it. A
+step no item carries is a missing item, and it goes in the ask.
+
+## 3. Sort what is left
+
+First match wins.
+
+1. **Already settled** (a decision on the same subject, a standing grant, a house rule): cite it. Never ask it again,
+   not even as a confirmation.
+2. **An approval to create or publish** is not a readiness point: it rides with the draft the owner approves.
+3. **Always a question, never a default the agent takes:** a boundary move (which component owns, serves or reads a
+   piece of data or behaviour), anything irreversible, money, production data, and an outside party's cost (their
+   time, or their copy of the data). Two decisions that disagree are a question too: quote both and recommend one.
+4. **Wrong costs only rework, and one commit or one edit reverses it:** a default. State it, do not ask it. Tracker
+   housekeeping is here.
+5. **A person must act later whatever is decided:** a gate. Ask only for the parts of it that are missing.
+
+## 4. One ask
+
+One numbered list in the answer shape of `AGENTS.md`, each line answerable on its own and carrying its default. Then
+the defaults that apply unless the owner objects, then the gates. The owner may answer tersely ("1 yes, 3 b, rest
+fine"). An unattended session never uses a blocking question tool: it posts the same text where its asks go. When the
+answers come back, walk again over what they changed; what that opens is one more ask, still before the work starts.
+
+## 5. A run's record and its verdict
+
+Write `sessions/<run>/readiness.md` from `${CLAUDE_PLUGIN_ROOT}/templates/readiness.md`, with `Verdict: READY`,
+`Verdict: READY FOR <items>` or `Verdict: NOT READY` on its first line. A partial start is a valid verdict.
+Under `## Hosts`, one line per item names the hosts its work dials and no more (`- <item>: <host>, <host>`, or
+`- <item>: none`): dispatch gives each worker exactly its line and refuses an item that has none.
+`run.py dispatch` refuses a worker without READY for its item. A run is named for its epic, never for one of its
+items: each worker may write its own item's folder, so `run.py` refuses that name.
+
+## One item or a draft
+
+At a card's intake, or on a draft before it is shown for approval: steps 1 to 4 on that item alone, its capability
+checks and a walk of its own steps to done, with its remaining questions in one numbered list, each with a default.
+
+- **A card:** the checks and the verdict go in the Readiness block of its own record (`sessions/<item>/session.md`),
+  the questions in the intake's open questions. Write `Verdict: READY` there once nothing is open: at once when
+  nothing is needed from the owner, otherwise when the person has answered. Under a run, or from an approved draft,
+  cite those rows and ask nothing they answer.
+- **A draft:** the checks and the questions go in the Readiness block of the draft, so approving the draft answers
+  them.
+- Write the full `sessions/<item>/readiness.md` from the same template only when the item has a production data step,
+  a new repository, role or secret, or an approval from outside the team. The Readiness block then points to it, and
+  its first line governs.
+
+No script reads the Readiness block: the person-run card session and the approver of a draft do. Code reads only a
+run's full record.
+
+## Mid-run
+
+A gap found while a run is going parks the item that found it; every other item keeps moving. Before anyone is asked,
+walk the remaining steps of every item (steps 1 to 3 over what is still ahead), so the questions that would come
+tomorrow go out today, in one ask. Each point in it is a readiness defect: record it as one, naming the step above that
+should have caught it, or "found by the work" when nothing could have.

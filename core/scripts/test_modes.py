@@ -21,7 +21,7 @@ from untrusted import DATA  # noqa: E402
 ROOT = HERE.parent.parent
 MODES = {'adhoc': ['templates/session.md'],
          'card': ['templates/session.md', 'templates/proof.md'],
-         'run': ['templates/brief.md', 'templates/plan.md', 'templates/run-rules.md', 'templates/readiness.md'],
+         'run': ['templates/brief.md', 'templates/plan.md', 'templates/run-rules.md'],
          'review': ['templates/findings.json'],
          'agents': ['templates/draft.md', 'loop/agent-loop.sh'],
          'triage': ['templates/incident/README.md', 'templates/incident/analysis.md', 'templates/incident/actions.md',
@@ -60,6 +60,7 @@ class Shipped(unittest.TestCase):
                 'mode-card/templates/session.md': ['## Premise check', '## Goal list', '## Gate log', '## Interaction log', '## Close-out',
                                                    '### Memory promotion', '### Lesson'],
                 'mode-card/templates/proof.md': ['### What changed', '### Proof', '### Not proven', '### What a person must do'],
+                'mode-agents/templates/draft.md': ['## Readiness', 'Verdict: <', '1. <question>'],
                 'mode-triage/templates/incident/analysis.md': ['## Timeline', '## Evidence ledger', 'PROVEN / REFUTED / OPEN', '## Ruled out'],
                 'mode-triage/templates/incident/actions.md': ['## Cause', '## Structural', '## Cleanup', '## Raised separately'],
                 'mode-triage/templates/incident/runbook.md': ['## Rollback']}
@@ -67,6 +68,66 @@ class Shipped(unittest.TestCase):
             text = (ROOT / 'modules' / rel).read_text()
             for head in heads:
                 self.assertIn(head, text, f'{rel}: {head}')
+
+
+class Readiness(unittest.TestCase):
+    def test_readiness_ships_in_the_core_so_every_mode_that_calls_it_reaches_it(self):
+        text = (ROOT / 'core/skills/readiness/SKILL.md').read_text()
+        self.assertIn('\nname: readiness\n', text.split('---')[1])
+        for rel in re.findall(r'\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]+\w)', text):
+            self.assertTrue((ROOT / 'core' / rel).is_file(), rel)
+        self.assertEqual(sorted(ROOT.glob('modules/*/skills/readiness')) + sorted(ROOT.glob('modules/*/templates/readiness.md')), [])
+        for mode in MODES:
+            top = ROOT / 'modules' / f'mode-{mode}'
+            if any('`readiness` skill' in f.read_text() for f in top.rglob('*.md')):
+                self.assertIn('trampo-core', json.loads((top / '.claude-plugin/plugin.json').read_text())['dependencies'], mode)
+
+    def section(self, head):
+        text = (ROOT / 'core/skills/readiness/SKILL.md').read_text()
+        found = re.search(rf'(?ms)^## [^\n]*{head}[^\n]*$(.*?)(?=^## |\Z)', text)
+        self.assertIsNotNone(found, f'the readiness skill has no section on {head}')
+        return ' '.join(found.group(1).split())
+
+    def test_a_capability_check_reads_and_never_writes(self):
+        checks = self.section('prove')
+        for rule in ('identity and scopes, never a trial write', "a secret's existence, under the runtime identity, never its value",
+                     'proven read-only', 'simulated as the runtime principal'):
+            self.assertIn(rule, checks)
+
+    def test_what_only_a_person_may_decide_is_sorted_as_a_question_before_any_default_can_match(self):
+        sort = self.section('Sort')
+        self.assertIn('first match wins', sort.lower())
+        question, default = sort.find('Always a question, never a default'), sort.find('a default. State it')
+        self.assertTrue(-1 < question < default, 'the always-a-question rule must come before the rule that makes a default')
+        for kind in ('a boundary move', 'anything irreversible', 'money', 'production data', "an outside party's cost"):
+            self.assertIn(kind, sort[question:default])
+
+    def test_one_item_or_a_draft_gets_the_checks_and_its_own_walk_and_a_full_record_only_when_it_must(self):
+        one = self.section('One item')
+        for rule in ('steps 1 to 4 on that item alone', 'Readiness block of its own record', 'Readiness block of the draft',
+                     'approving the draft answers them', 'ask nothing they answer'):
+            self.assertIn(rule, one)
+        full = one[one.find('only when'):]
+        for trigger in ('a production data step', 'a new repository, role or secret', 'an approval from outside the team'):
+            self.assertIn(trigger, full)
+
+    def test_card_intake_card_triage_and_the_run_call_readiness_as_a_required_step(self):
+        steps = {'mode-card/seeds/modes/card.md': '1. Intake gate', 'mode-card/skills/card/SKILL.md': '',
+                 'mode-agents/seeds/modes/agents.md': 'Card triage', 'mode-agents/skills/card-triage/SKILL.md': '',
+                 'mode-run/seeds/modes/run.md': 'Readiness'}
+        for rel, head in steps.items():
+            text = (ROOT / 'modules' / rel).read_text()
+            if head:
+                found = re.search(rf'(?ms)^## {re.escape(head)}[^\n]*$(.*?)(?=^## |\Z)', text)
+                self.assertIsNotNone(found, f'{rel}: no section {head}')
+                text = found.group(1)
+            self.assertIn('`readiness` skill', text, rel)
+            self.assertIsNone(re.search(r'(?i)\boptional|\bif (it is |the \w+ is )?installed|\bif you (like|want)\b', text), rel)
+
+    def test_a_gap_found_mid_run_sweeps_every_items_remaining_steps_before_its_one_ask(self):
+        mid = self.section('Mid-run')
+        sweep, ask = mid.find("the remaining steps of every item"), mid.find('one ask')
+        self.assertTrue(-1 < sweep < ask, mid)
 
 
 class Slots(unittest.TestCase):
@@ -88,6 +149,26 @@ class Slots(unittest.TestCase):
                 status, said = self.call(ws, name, 'read', 'x')
                 self.assertEqual(status, slot.NOT_FILLED, name)
                 self.assertIn('not filled in', said)
+
+    def test_a_production_derived_file_goes_to_the_evidence_slot_and_the_record_keeps_only_its_row(self):
+        self.assertIn('evidence', slot.SLOTS)
+        for rel in ('modules/mode-card/seeds/modes/card.md', 'modules/mode-triage/seeds/modes/triage.md',
+                    'core/protocols/write.md', 'core/seeds/AGENTS.md'):
+            text = ' '.join((ROOT / rel).read_text().split())
+            self.assertIn('slot.py . evidence put <file> <', text, rel)
+            self.assertIn('key, version and sha256', text, rel)
+        for rel in ('modules/mode-card/templates/session.md', 'modules/mode-triage/templates/incident/analysis.md'):
+            self.assertIn('| What | Key | Version | sha256 |', (ROOT / rel).read_text(), rel)
+        self.assertIn('\n.trampo/evidence/\n', (ROOT / 'core/seeds/.gitignore').read_text())
+
+    def test_the_tracker_contract_names_its_scope_credential_search_and_claim_duties_and_card_mode_reads_the_claim_back(self):
+        contract = ' '.join((ROOT / 'core/protocols/slots.md').read_text().split())
+        for duty in ('refuses an id outside it, reads included', "never puts a credential in a program's arguments",
+                     'open and closed', 'puts it in the current iteration and clears its blocked flag', 'the row as read after the change',
+                     '--foreign <id>'):
+            self.assertIn(duty, contract)
+        card = ' '.join((ROOT / 'modules/mode-card/seeds/modes/card.md').read_text().split())
+        self.assertIn('Read back the row the claim prints: you as the assignee, the current iteration, no blocked flag', card)
 
     def call(self, ws, *args):
         out = io.StringIO()
@@ -158,6 +239,82 @@ class Incidents(unittest.TestCase):
         index = self.ws / 'incidents/index.md'
         index.write_text(index.read_text() + '| 2026-01-05 | [export truncated](2026-01-05-export-truncated/) | S3 | open |\n')
         self.assertEqual(doctor.check(self.ws)[0], [])
+
+
+class HardenedSeeds(unittest.TestCase):
+    def text(self, rel):
+        return ' '.join((ROOT / rel).read_text().split())
+
+    def section(self, rel, heading):
+        found = re.search(rf'(?ms)^#+ {re.escape(heading)}[^\n]*$(.*?)(?=^#+ |\Z)', (ROOT / rel).read_text())
+        self.assertIsNotNone(found, f'{rel}: no section {heading}')
+        return ' '.join(found.group(1).split())
+
+    def test_production_reads_have_one_rule_and_every_mode_and_skill_that_reads_points_at_it(self):
+        rule = self.section('core/seeds/AGENTS.md', 'Production reads')
+        for words in ('redacting monitoring slot', "person's own session or its read-only helper", 'counts and single values',
+                      'no personal data', 'never happen inside a sandboxed or unattended worker', "needs a person's yes"):
+            self.assertIn(words, rule)
+        for rel in ('modules/mode-triage/seeds/modes/triage.md', 'modules/mode-card/seeds/modes/card.md',
+                    'modules/mode-run/seeds/modes/run.md', 'modules/mode-agents/seeds/modes/agents.md',
+                    'modules/mode-triage/skills/triage/SKILL.md', 'modules/mode-card/skills/card/SKILL.md',
+                    'modules/mode-run/skills/controller/SKILL.md', 'modules/mode-agents/skills/card-agent/SKILL.md'):
+            self.assertIn('Production reads', self.text(rel), rel)
+
+    def test_the_monitoring_slot_contract_says_what_a_source_with_no_filter_gives(self):
+        self.assertIn('counts and single values', self.text('core/protocols/slots.md'))
+
+    def test_the_latest_scope_binds_and_a_credential_or_a_wider_change_waits_for_a_person(self):
+        scope = self.section('core/seeds/AGENTS.md', 'Scope')
+        for words in ('latest scope instruction', 'review only', 'plan only', 'no edits', 'ask first', 'pause', 'stop'):
+            self.assertIn(words, scope)
+        gates = self.text('core/seeds/memory/shared/approval-gates.md')
+        for words in ('credential the work was not given', 'wider than asked'):
+            self.assertIn(words, gates)
+
+    def test_test_environment_writes_name_their_item_record_their_undo_and_announce_what_others_see(self):
+        rule = self.section('modules/mode-agents/seeds/modes/agents.md', 'Test-environment writes')
+        for words in ('names its item', 'its undo', 'announced to every worker that reads it', 'its window',
+                      'restored afterwards', 'A denial is one ask', 'never printed', 'names no item', 'gated_commands'):
+            self.assertIn(words, rule)
+        self.assertIn('announced to every worker that reads it', self.text('modules/mode-run/seeds/modes/run.md'))
+
+    def test_card_triage_drops_credentials_secrets_infrastructure_cloud_schema_and_production_writes(self):
+        drops = ('credentials', 'secrets', 'infrastructure', 'cloud', 'schema changes', 'production writes', 'data', 'money')
+        for rel in ('modules/mode-agents/seeds/modes/agents.md', 'modules/mode-agents/skills/card-triage/SKILL.md'):
+            text = self.section(rel, 'Card triage') if rel.endswith('agents.md') else self.text(rel)
+            for word in drops:
+                self.assertIn(word, text, rel)
+
+    def test_card_mode_traces_the_sign_in_path_before_building_fixtures_for_a_gated_flow(self):
+        text = self.text('modules/mode-card/seeds/modes/card.md')
+        for words in ('sign-in-gated flow', 'normal sign-in path', 'stores that path depends on', 'logged'):
+            self.assertIn(words, text)
+
+    def test_no_dash_in_the_seeded_text(self):
+        for rel in ('core/seeds/AGENTS.md', 'core/seeds/memory/shared/approval-gates.md', 'core/protocols/slots.md'):
+            self.assertEqual([c for c in self.text(rel) if c in '\u2013\u2014'], [], rel)
+
+
+
+class SessionSkill(unittest.TestCase):
+    def skill(self):
+        return ' '.join((ROOT / 'core/skills/session/SKILL.md').read_text().split())
+
+    def test_run_and_review_work_route_to_their_own_modes(self):
+        route = self.skill().split('### 0. Route')[1].split('### 1.')[0]
+        for words in ('`controller`', '`review`', 'kind `run`', 'kind `review`'):
+            self.assertIn(words, route)
+
+    def test_the_open_report_names_the_sid_the_record_path_and_the_restated_state(self):
+        report = self.skill().split('### 3. Open the ledger')[1].split('### 4.')[0]
+        for words in ('opened or resumed', 'full path of the record', 'Next', 'Open', 'Decisions'):
+            self.assertIn(words, report)
+
+    def test_a_blocked_share_names_the_owning_session_and_file_ages_or_notifies(self):
+        share = self.skill().split('### 3. Share only')[1].split('### 4.')[0]
+        for words in ('owning session', 'age', 'ask notify'):
+            self.assertIn(words, share)
 
 
 if __name__ == '__main__':

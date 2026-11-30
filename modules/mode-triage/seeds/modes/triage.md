@@ -64,7 +64,9 @@ never decoded cannot be judged. Raise it against the wall, not the incident: the
 Copy the templates, fill the README's metadata at once even with `unknown` fields, add the index row, and **commit
 before investigating**: an incident that exists only in a conversation is one interruption from gone. Severity `S1` to
 `S4`; status `open`, `analysed`, `remediating`, `closed`; kind `incident`, `planned-maintenance` or `migration`. Data
-taken from production never goes into git: keep it in the team's evidence store and commit a reference.
+taken from production never goes into git: `slot.py . evidence put <file> <incident>` keeps it, and the analysis's
+Evidence store table keeps only the row it prints, its key, version and sha256. While the slot is not filled in, a
+person keeps the file and gives the row.
 
 ## 4. Investigate
 
@@ -78,8 +80,10 @@ taken from production never goes into git: keep it in the team's evidence store 
   number that eliminated each.
 - **Say measured or traced.** Both are legitimate; presenting one as the other is not.
 - Say which fields you did not look at before a number reaches a person, and send an adversarial reviewer before the
-  stakeholder. Production is read through `slot.py . monitoring query <file>`, with the environment explicit and the
-  window bounded. Writes and deploys are outside triage.
+  stakeholder. Production reads (rule in `AGENTS.md`) go through `slot.py . monitoring query <file>`, with the
+  environment explicit and the window bounded, in your own session or its read-only helper. A source with no
+  redacting filter gives counts and single values only, and no personal data goes into the record. Writes and deploys
+  are outside triage.
 
 ## 5. Record
 

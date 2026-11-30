@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The evidence rules of a review: a finding that breaks one is dropped in code, so a wrong one never reaches a person."""
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_check  # noqa: E402
@@ -36,8 +38,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.verdict(finding()), ['KEEP'])
 
     def test_the_path_and_the_line_must_exist_at_head(self):
-        self.assertIn('path does not exist', self.verdict(finding(path='gone.py'))[0])
-        self.assertIn('path does not exist', self.verdict(finding(path='../outside.py'))[0])
+        self.assertIn('not a readable file', self.verdict(finding(path='gone.py'))[0])
+        self.assertIn('not a readable file', self.verdict(finding(path='../outside.py'))[0])
         self.assertIn('line is not in the file', self.verdict(finding(line=99, evidence_quote='x'))[0])
 
     def test_the_quote_must_be_the_text_of_the_cited_line(self):
@@ -48,6 +50,27 @@ class Rules(unittest.TestCase):
         far = finding(line=50, evidence_quote='line 50')
         self.assertIn('more than 10 lines', self.verdict(far)[0])
         self.assertEqual(self.verdict({**far, 'cross_file': {'path': 'other.py', 'line': 3}})[0], 'KEEP')
+
+    def test_a_cross_file_outside_the_worktree_or_through_a_link_reads_as_a_missing_one(self):
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        secret = Path(out.name) / 'secret.py'
+        secret.write_text(CODE)
+        (self.tree / 'link.py').symlink_to(secret)
+        far = finding(line=50, evidence_quote='line 50')
+        missing = self.verdict({**far, 'cross_file': {'path': 'gone.py', 'line': 3}})
+        self.assertIn('more than 10 lines', missing[0])
+        for named in (os.path.relpath(secret, self.tree), str(secret), 'link.py'):
+            self.assertEqual(self.verdict({**far, 'cross_file': {'path': named, 'line': 3}}), missing, named)
+        self.assertEqual(self.verdict(finding(path='link.py')), self.verdict(finding(path='gone.py')))
+
+    def test_a_worktree_file_over_the_cap_is_never_read_whole_and_reads_as_a_missing_one(self):
+        (self.tree / 'big.py').write_text(CODE)
+        with mock.patch.object(review_check, 'FILE_MAX', len(CODE) - 1, create=True):
+            self.assertEqual(self.verdict(finding(path='big.py')), self.verdict(finding(path='gone.py')))
+            far = finding(line=50, evidence_quote='line 50')
+            self.assertEqual(self.verdict({**far, 'cross_file': {'path': 'big.py', 'line': 3}}),
+                             self.verdict({**far, 'cross_file': {'path': 'gone.py', 'line': 3}}))
 
     def test_a_claim_of_absence_carries_the_search_that_proved_it(self):
         self.assertIn('grep_evidence', self.verdict(finding(body='The refund path is never called.'))[0])
@@ -78,6 +101,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.verdict(finding(category='data-loss'), comments=open_one)[0], 'KEEP')
         far = [{'open': True, 'path': 'app.py', 'line': 15, 'category': 'correctness'}]
         self.assertEqual(self.verdict(finding(), comments=far)[0], 'KEEP')
+
+    def test_a_security_finding_is_never_dropped_as_refuted_or_as_a_repeat_and_still_meets_the_evidence_rules(self):
+        refuted = [{'refuted': True, 'path': 'app.py', 'line': 11, 'quote': 'line 11'}]
+        open_one = [{'open': True, 'path': 'app.py', 'line': 11, 'category': 'security'}]
+        self.assertEqual(self.verdict(finding(category='security'), comments=refuted), ['KEEP'])
+        self.assertEqual(self.verdict(finding(category='security'), comments=open_one), ['KEEP'])
+        self.assertIn('not the text', self.verdict(finding(category='security', evidence_quote='line 12'), comments=refuted)[0])
 
     def test_a_suppression_drops_or_downgrades_a_class_but_never_a_security_finding(self):
         rules = review_check.suppressions(SUPPRESSIONS)

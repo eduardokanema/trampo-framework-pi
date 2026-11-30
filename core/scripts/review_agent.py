@@ -3,24 +3,28 @@
 its head commit, one worker per change, and comments; it never approves, merges, pushes or resolves.
 
   agent.py --ws W run NAME            one tick (agents/NAME.yaml says kind: review)
-  agent.py --ws W reviewed NAME REVIEW --findings FILE --worktree DIR --diff FILE
-                                      a worker's last word: this code checks its findings and posts what passes
+  agent.py --ws W reviewed NAME REVIEW --findings FILE --diff FILE
+                                      a worker's last word: the next tick checks its findings and posts what passes
   agent.py --ws W not-reviewed NAME REVIEW WHY
                                       a worker's word that it could not review the change, and why
 
 agents/NAME.yaml (kind: review): assignee (the name the code host shows on the agent's comments), cap, interval, launch
-(a program that starts one worker for a review request), review_minutes, intake_hours, max_comments.
+(a program that makes a worktree for one review request, starts its worker, and prints the worktree as its last line),
+review_minutes, intake_hours, max_comments.
 """
 import json
+import os
 import re
 import time
 from pathlib import Path
 
 import event
 import review_check
-from agent import (DAY, NOT_A_PASS, begin, candidate, finish, ledger, load, mark, share, stamp, start, tell, when)
+from agent import (DAY, NOT_A_PASS, begin, candidate, finish, forget, heard, ledger, load, mark, say, share, spec, stamp, start,
+                   tell, when)
+from common import same
 from run import slot_rows
-from untrusted import shown
+from untrusted import read_held, shown, walked
 
 KIND = 'review'
 FIELDS = '''assignee: {name}
@@ -38,6 +42,49 @@ SEEDS = Path(__file__).resolve().parent.parent / 'seeds'
 DECIDED = re.compile(r'^\s*(accept|reject|overrule|correct)\w*\s+([\w.-]+)[\s:.,-]*(.*)', re.I | re.S)
 SPOT = re.compile(r'\(([^()\s]+):(\d+)\)\s*$')
 POST_CAP = 12
+REPORT_MAX = 8 * 1024 * 1024
+
+
+class Unread(ValueError):
+    """A worker's file the tick will not read, said in words that quote nothing of the worker's."""
+
+
+def tree_of(ws, said):
+    """The worktree the launch program made for a change, from the last line it printed, or None: an existing absolute folder
+    that is neither the workspace nor one holding it or the home folder. Recorded at launch, it is where the evidence is
+    checked, whatever folder a worker's word names."""
+    p = Path(str(said).strip())
+    if not p.is_absolute() or not p.is_dir():
+        return None
+    real = Path(os.path.realpath(p))
+    if any(real == b or real in b.parents for b in (Path(os.path.realpath(ws)), Path(os.path.realpath(Path.home())))):
+        return None
+    return str(real)
+
+
+def from_unit(ws, ref, tree, path, what):
+    """The bytes of the file a worker's word names as its `what`, read only from the change's own folders, sessions/<ref>/
+    and the worktree recorded at launch, and never through a link. The tick runs outside every sandbox, so a word naming
+    any other file would have it read, and post from, whatever the tick can read."""
+    p = os.path.abspath(str(path or ''))
+    real = Path(os.path.realpath(os.path.dirname(p))) / os.path.basename(p)
+    for base, lead in ((Path(os.path.realpath(Path(ws) / 'sessions')), (ref,)), (Path(tree) if tree else None, ())):
+        parts = real.relative_to(base).parts if base and base in real.parents else ()
+        if parts[:len(lead)] == lead and len(parts) > len(lead):
+            break
+    else:
+        raise Unread(f'its {what} lies outside sessions/{ref}/ and the worktree the launch program named')
+    try:
+        fd = walked(base, parts[:-1])
+    except OSError:
+        raise Unread(f'its {what} lies behind a link or a folder that is not there')
+    try:
+        raw, why = read_held(fd, parts[-1], REPORT_MAX)
+    finally:
+        os.close(fd)
+    if why:
+        raise Unread(f'its {what} {why}')
+    return raw
 
 
 def subject_of(ref):
@@ -50,10 +97,7 @@ def log(ws, rec, ev, **fields):
 
 
 def post(ws, ref, name, text):
-    note = Path(ws) / '.trampo' / 'state' / f'agent-{name}.post'
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(text, encoding='utf-8')
-    return slot_rows(ws, 'code-host', 'comment', ref, str(note)) is not None
+    return slot_rows(ws, 'code-host', 'comment', ref, str(mark(ws, name, 'post', text))) is not None
 
 
 def not_reviewed(ws, name, ref, rec, why, now):
@@ -72,7 +116,7 @@ def no_head(ws, name, ref, now):
     said = [] if post(ws, ref, name, f'severity: note\n{name} reviewed this change once. Later pushes cannot be re-reviewed '
                       f'because the code-host adapter gives no head commit: anything pushed after this review is not reviewed. '
                       f'{NOT_A_PASS}.\n') else [f'{ref}: the code host refused the note']
-    tell(ws, name, [f'no-head:{ref}'], f'{name}: the code-host adapter gives no head commit, so commits added after a review of '
+    tell(ws, name, [f'no-head:{ref}'], f'the code-host adapter gives no head commit, so commits added after a review of '
          f'{ref} are not reviewed. The adapter needs to return head on list and status.', now, every=float('inf'))
     return [f'{ref}: the adapter gives no head, said on the change and told', *said]
 
@@ -96,8 +140,7 @@ def outcomes(ws, name, cfg, rec, now):
     if rows is None:
         return [], []
     seen, posted, touched, notes = rec.setdefault('seen', {}), rec.setdefault('posted', {}), [], []
-    me = str(cfg['assignee'])
-    by_me = [r for r in rows if str(r.get('by') or '').strip().casefold() == me.strip().casefold()]
+    by_me = [r for r in rows if same(r.get('by') or '', cfg['assignee'])]
     mine = {str(r.get('id')): r for r in by_me if str(r.get('severity')).lower() != 'note'}
     ref_of = lambda i: [f"{rec['subject']}:{shown(i, 20)}"]
     for i in mine:
@@ -107,7 +150,8 @@ def outcomes(ws, name, cfg, rec, now):
     for r in rows:
         m = DECIDED.match(str(r.get('text') or ''))
         i = m[2].rstrip('.') if m else None
-        if r in by_me or not m or seen.get(i) != 'posted':
+        # a rejection keeps a finding from being raised again, so the change's author deciding would silence its own review
+        if r in by_me or not m or seen.get(i) != 'posted' or not rec.get('author') or same(r.get('by') or '', rec['author']):
             continue
         verdict = 'accepted' if m[1].lower() == 'accept' else 'rejected'
         seen[i] = verdict
@@ -118,8 +162,8 @@ def outcomes(ws, name, cfg, rec, now):
                 posted[spot[0].strip('() ')]['refuted'] = True
             touched.append(lesson(ws, rec, mine[i], m[3] or 'no reason given', now))
             if str(mine[i].get('severity')).upper() == 'BLOCKER':
-                tell(ws, name, [f'refuted-blocker:{rec["ref"]}:{i}'], f'{name}: a person rejected its BLOCKER {i} on {rec["ref"]}: '
-                     f'{shown(m[3], 200)}. Worth a look at what the agent got wrong.', now, every=float('inf'))
+                tell(ws, name, [f'refuted-blocker:{rec["ref"]}:{i}'], f'a person rejected its BLOCKER {shown(i, 20)} on {rec["ref"]}, '
+                     'with their reason on the change. Worth a look at what the agent got wrong.', now, every=float('inf'))
                 notes.append(f"{rec['ref']}: a rejected BLOCKER told")
     for i, r in mine.items():
         if seen[i] == 'posted' and r.get('state') == 'resolved':
@@ -128,7 +172,7 @@ def outcomes(ws, name, cfg, rec, now):
     if len(by_me) > int(cfg.get('max_comments', 20)) and not rec.get('ceiling'):
         rec['ceiling'] = True
         mark(ws, name, 'pause', stamp(now))
-        tell(ws, name, [f'ceiling:{rec["ref"]}'], f'{name} paused itself: {len(by_me)} of its comments on {rec["ref"]}, over its '
+        tell(ws, name, [f'ceiling:{rec["ref"]}'], f'paused itself: {len(by_me)} of its comments on {rec["ref"]}, over its '
              f'limit of {cfg.get("max_comments", 20)}. A person reads the change, then resumes it with agent.py resume {name}.',
              now, every=float('inf'))
         notes.append(f"{rec['ref']}: over {cfg.get('max_comments', 20)} comments, paused")
@@ -142,13 +186,20 @@ def tick(ws, name, now=None):
         return finish(ws, name, held, share(ws, name, now) if held == 'paused' else [])
     rows = slot_rows(ws, 'code-host', 'list')
     if rows is None:
-        said = f'{name}: the code-host slot gave no answer, so no change is reviewed this tick and none counts as reviewed'
+        said = 'the code-host slot gave no answer, so no change is reviewed this tick and none counts as reviewed'
         tell(ws, name, ['code-host'], said, now)
-        return finish(ws, name, 'no-code-host', [said])
+        return finish(ws, name, 'no-code-host', [f'{name}: {said}'])
     pool, recs, intake = load(ws, name, 'pool'), load(ws, name, 'reviews'), load(ws, name, 'intake')
     notes, touched, word = [], [], 'idle'
-    still = {str(r.get('review')) for r in rows}
+    for ref, entry, said in heard(ws, name, list(pool), now):
+        t, n = report(ws, name, ref, said, pool, recs, now)
+        touched, notes = touched + t, notes + n
+        mark(ws, name, 'pool', json.dumps(pool))
+        mark(ws, name, 'reviews', json.dumps(recs))
+        forget(ws, name, ref, entry)
+    still = {str(r.get('review')): str(r.get('author') or '') for r in rows}
     for ref, rec in list(recs.items()):
+        rec['author'] = still.get(ref) or rec.get('author')
         t, said = outcomes(ws, name, cfg, rec, now)
         touched, notes = touched + t, notes + said
         if ref in pool and now - when(pool[ref]) > float(cfg.get('review_minutes', 60)) * 60:
@@ -185,18 +236,18 @@ def tick(ws, name, now=None):
         if len(pool) >= int(cfg['cap']):
             word = 'capped' if word == 'idle' else word
             if now - intake[ref][1] > float(cfg.get('intake_hours', 2)) * 3600 and tell(
-                    ws, name, [f'intake:{ref}:{head}'], f'{name}: {ref} has waited over {cfg.get("intake_hours", 2)} hours for a '
+                    ws, name, [f'intake:{ref}:{head}'], f'{ref} has waited over {cfg.get("intake_hours", 2)} hours for a '
                     f'review at its head, with every worker busy. It is not reviewed yet; {NOT_A_PASS}.', now, every=float('inf')):
                 notes.append(f'{ref}: waiting for a review, told')
             continue
         if not rec:
             subject = subject_of(ref)
-            rec = recs[ref] = {'ref': ref, 'subject': subject, 'sid': f'{subject}-{event.stamp()}', 'seen': {}}
+            rec = recs[ref] = {'ref': ref, 'subject': subject, 'sid': f'{subject}-{event.stamp()}', 'seen': {}, 'author': still[ref]}
             touched.append(log(ws, rec, 'start', subject=subject))
         rec['head'] = head
         ok, said = start(ws, cfg, pool, ref, now)
         if ok:
-            rec.update(state='working', at=now)
+            rec.update(state='working', at=now, tree=tree_of(ws, said))
             intake.pop(ref, None)
             word = 'launched'
             notes.append(f'{ref}: review worker started')
@@ -210,14 +261,20 @@ def tick(ws, name, now=None):
     return finish(ws, name, word, notes + share(ws, name, now, sorted(set(map(str, touched)))))
 
 
-def checked(ws, rec, findings, worktree, diff):
+def checked(ws, rec, findings, diff):
     """(summary paragraph, finding paragraphs, what to remember of each posted finding): the evidence rules and the team's
     suppressions applied in code, so a worker cannot post past them."""
-    data = json.loads(Path(findings).read_text(encoding='utf-8'))
+    if not rec.get('tree'):
+        raise Unread('the launch program named no worktree for this change, so its evidence cannot be checked')
+    data = json.loads(from_unit(ws, rec['ref'], rec['tree'], findings, 'findings file'))
+    diff = from_unit(ws, rec['ref'], rec['tree'], diff, 'diff').decode('utf-8', errors='replace')
+    if not isinstance(data, dict) or not isinstance(data.get('findings', []), list) or not all(
+            isinstance(f, dict) for f in data.get('findings', [])):
+        raise ValueError('the findings file holds no table with a list of findings')
     rules_file = Path(ws) / SUPPRESSIONS
     rules = review_check.suppressions(rules_file.read_text(encoding='utf-8')) if rules_file.is_file() else []
     before = [{**p, 'open': not p.get('refuted')} for p in rec.get('posted', {}).values()]
-    rows, keep = review_check.check(data, worktree, Path(diff).read_text(encoding='utf-8'), before, POST_CAP, rules)
+    rows, keep = review_check.check(data, rec['tree'], diff, before, POST_CAP, rules)
     kept = [f for i, f, _ in rows if i in keep]
     unchecked = [f"Unchecked security finding, dropped by the evidence rules: {shown(f.get('title'), 120)} "
                  f"({shown(f.get('path'), 120)}:{f.get('line')}): {why}." for i, f, why in rows if i not in keep and f.get('category') == 'security']
@@ -230,29 +287,36 @@ def checked(ws, rec, findings, worktree, diff):
     return summary, paragraphs, remember
 
 
-def reported(ws, name, ref, why=None, findings=None, worktree=None, diff=None, now=None):
-    """A worker's last word on its change: the checked findings posted, or not reviewed and why."""
-    now = now or time.time()
-    begin(ws, name, now, dry=True)
-    pool, recs = load(ws, name, 'pool'), load(ws, name, 'reviews')
-    if ref not in pool or ref not in recs:
+def reported(ws, name, ref, why=None, findings=None, diff=None):
+    """A worker's last word on its change, left for the tick: posting from the worker would skip the pause and the
+    damaged-state check the tick opens with."""
+    spec(ws, name)
+    if ref not in load(ws, name, 'pool') or ref not in load(ws, name, 'reviews'):
         raise SystemExit(f'agent.py: {name} has no worker on {ref}, so there is nothing to report')
-    rec, touched = recs[ref], []
+    files = {k: os.path.abspath(v) for k, v in (('findings', findings), ('diff', diff)) if v}
+    say(ws, name, 'reviewed' if why is None else 'not-reviewed', ref, why=why, **files)
+    return f'{ref}: reported; the next tick of {name} posts what passes, or says why it did not'
+
+
+def report(ws, name, ref, said, pool, recs, now):
+    """(ledger paths, notes) of one worker's word applied: its checked findings posted, or not reviewed and why."""
+    if said.get('verb') not in ('reviewed', 'not-reviewed') or ref not in pool or ref not in recs:
+        return [], [f'{shown(ref, 40)}: a report on a change {name} has no worker on was set aside']
+    rec, why = recs[ref], None if said['verb'] == 'reviewed' else str(said.get('why') or 'no reason given')
     del pool[ref]
     if why is None:
         try:
-            summary, paragraphs, remember = checked(ws, rec, findings, worktree, diff)
-        except (OSError, ValueError, TypeError, KeyError) as e:
-            why = f'its findings, worktree or diff could not be read ({type(e).__name__})'
+            summary, paragraphs, remember = checked(ws, rec, said.get('findings'), said.get('diff'))
+        except Unread as e:
+            why = str(e)
+        except Exception as e:  # the worker's files are its own text: whatever breaks on them is this change's alone
+            why = f'its findings or diff could not be read ({type(e).__name__})'
     if why is None:
         if not post(ws, ref, name, f'severity: note\n{summary}\n') or (paragraphs and not post(ws, ref, name, '\n\n'.join(paragraphs) + '\n')):
             why = 'the code host refused the comment'
         else:
             rec.setdefault('posted', {}).update(remember)
             rec.update(state='reviewed', at=now)
-    if why is not None:
-        touched.append(not_reviewed(ws, name, ref, rec, why, now)[0])
-    mark(ws, name, 'pool', json.dumps(pool))
-    mark(ws, name, 'reviews', json.dumps(recs))
-    share(ws, name, now, [str(t) for t in touched])
-    return f'{ref}: ' + ('reviewed' if why is None else 'not reviewed')
+            return [], [f'{ref}: reviewed']
+    t, told = not_reviewed(ws, name, ref, rec, why, now)
+    return [t], [f'{ref}: not reviewed, {shown(why, 140)}', *told]

@@ -19,6 +19,7 @@ import common  # noqa: E402
 import doctor  # noqa: E402
 import hooks  # noqa: E402
 import setup  # noqa: E402
+import slot  # noqa: E402
 import sync  # noqa: E402
 
 ANSWERS = '''team: Harbour Books
@@ -98,6 +99,8 @@ class FromNothing(Case):
         self.assertEqual(cfg['repositories'], ['https://code.example.invalid/harbour/shop.git'])
         self.assertEqual(cfg['core_version'], testenv.VERSION)
         self.assertIn('- Client names never go into a commit message', self.on_team_copy('constitution.md'))
+        self.assertIn('**Writing:**', self.on_team_copy('constitution.md'))
+        self.assertIn('people/example.md', testenv.sh(self.remote, 'git', 'ls-tree', '-r', '--name-only', 'main'))
         self.assertIn('## send to a client waits for an approver', self.on_team_copy('memory/shared/approval-gates.md'))
         self.assertIn('Approved-by: Robin Vale ', testenv.sh(self.remote, 'git', 'log', '-1', '--format=%B', 'main'))
         founding = [e for e in common.load_events(self.ws)[0] if e.get('ev') == 'approve']
@@ -106,6 +109,8 @@ class FromNothing(Case):
         fails, _ = doctor.check(self.ws)
         self.assertEqual(fails, [])
         self.assertEqual(testenv.sh(self.ws, 'git', 'status', '--porcelain'), '')
+        for name in slot.SLOTS:
+            self.assertEqual((self.ws / 'slots' / name).read_bytes(), (HERE.parent / 'mocks/slot').read_bytes(), name)
 
     def test_the_next_share_goes_through_the_ordinary_way(self):
         self.built()
@@ -177,6 +182,13 @@ class Lite(Case):
         for rel in ('modes/card.md', 'modes/runbooks.md', 'runbooks/README.md'):
             self.assertTrue((self.ws / rel).is_file(), rel)
         self.assertEqual(doctor.check(self.ws)[0], [])
+
+    def test_lite_workspace_gets_the_seeded_team_rules_and_the_people_example(self):
+        self.built()
+        text = (self.ws / 'constitution.md').read_text()
+        for words in ('**Writing:**', '**Delegation:**', '**Brevity:**'):
+            self.assertIn(words, text)
+        self.assertTrue((self.ws / 'people' / 'example.md').is_file())
 
     def test_the_control_files_equal_the_full_interviews_except_the_lite_differences(self):
         self.built()

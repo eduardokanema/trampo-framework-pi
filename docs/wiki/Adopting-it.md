@@ -54,7 +54,7 @@ flowchart TD
    - which actions are gated, and the backstop outside the hook for each
    - whether the team's changes pass a review before they take effect
    - whether direct pushes to the team branch are refused on the code host
-   - the four slots: setup copies a stub into each. Fill one later, or choose the mock for a trial
+   - the five slots: setup copies a stub into each. Fill one later, or choose the mock for a trial
    - the periodic review, the size prompts, the team's own rules, and the shared repository's address
 
 5. **Read the summary.** Setup shows one summary of what the control files will say.
@@ -88,7 +88,7 @@ constitution.md          the team's own rules, added to the core's
 memory.md                index of indexes: one row per category, with read triggers
 memory/shared|dev|support|review/   one index per category, one file per subject
 modes/<mode>.md          each mode's working instructions; the team edits them directly
-slots/<slot>             the team's programs for tracker, ask, code-host, monitoring
+slots/<slot>             the team's programs for tracker, ask, code-host, monitoring, evidence
 sessions/<subject>/      the record of an ad-hoc or card session, with its evidence
 incidents/               index.md, decisions.md, and one folder per investigated incident
 people/<name>.md         one person's preferences

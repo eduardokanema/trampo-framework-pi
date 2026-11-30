@@ -1,40 +1,93 @@
 #!/usr/bin/env python3
 """Check a workspace's slot adapters against the contract in protocols/slots.md.
 
-  slot_contract.py <workspace> [--slot NAME]... [--write]
+  slot_contract.py <workspace> [--slot NAME]... [--write] [--foreign ID]
 
 Without --write only the reading verbs are called. With --write it also creates one item, one question, one
-notice and one review request, each titled "contract check": point it at a test project, never at the team's live
-one. The product's mock adapter passes the same checks in the product's tests, so an adapter that passes here can
-stand where the mock stood.
+notice and one review request, each titled "contract check", and keeps two versions of one file under the subject
+contract-check: point it at a test project and a test store, never at the team's live ones. --foreign names an
+item that exists in another test project: every tracker verb that takes an id must refuse it, reads included, and
+--write needs it. Every program an adapter starts is watched for a credential in its arguments. The product's mock
+adapter passes the same checks in the product's tests, so an adapter that passes here can stand where the mock stood.
 
 Exit: 0 every check passed, 1 at least one failed (one line each), 2 the call itself is wrong.
 """
+import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-SLOTS = ('tracker', 'ask', 'code-host', 'monitoring')
+from doctor import SECRET_PATTERNS
+from slot import SLOTS
+
 ITEM = ('id', 'state', 'assignee', 'title', 'needs')
+CLAIMED = (*ITEM, 'iteration', 'blocked')
 REVIEW = ('review', 'branch', 'state', 'author', 'approvals', 'checks', 'open_findings', 'behind', 'head')
 ASK_RECORD = {'ask': ('key', 'subject', 'options', 'at'), 'answer': ('key', 'id', 'by', 'text', 'at'), 'withdrawn': ('key', 'at')}
+# what a notice or a reply row never carries: the agents read these rows unattended, and a notice reaches more people than its item
+BODY = ('body', 'comments', 'attachments', 'payload')
+
+
+# ponytail: ps samples the process table while a verb runs, one read every 70 ms or so, so a program that lives shorter
+# than that, or a credential in a shape these patterns miss, goes unseen. Upgrade path: run the adapter under an exec tracer.
+CREDENTIAL_ARGS = [*SECRET_PATTERNS,
+                   ('an authorization header', re.compile(r'(?i)\bauthorization:|\bbearer\s+\S{8,}')),
+                   ('a user and password', re.compile(r'(?:^|\s)(?:-u|--user)[=\s]*[^\s:]+:\S+')),
+                   ('a credential option', re.compile(r'(?i)(?:^|\s)--?(?:password|passwd|token|api-?key|secret)[=\s]+\S'))]
+
+
+def credentials_in_arguments(root):
+    """The names of the credential shapes in the arguments of a running process and of every process under it."""
+    r = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,args='], capture_output=True, text=True)
+    rows = [(int(p[0]), int(p[1]), p[2] if len(p) > 2 else '') for p in (l.split(None, 2) for l in r.stdout.splitlines())
+            if len(p) > 1 and p[0].isdigit() and p[1].isdigit()]
+    tree, size = {root}, 0
+    while len(tree) != size:
+        size = len(tree)
+        tree |= {pid for pid, parent, _ in rows if parent in tree}
+    return {name for pid, _, args in rows if pid in tree for name, pattern in CREDENTIAL_ARGS if pattern.search(args)}
 
 
 class Check:
-    def __init__(self, ws, slot):
-        self.ws, self.slot, self.problems = Path(ws), slot, []
+    def __init__(self, ws, slot, foreign=None):
+        self.ws, self.slot, self.foreign, self.problems = Path(ws), slot, foreign, []
 
-    def call(self, *args, status=0, fields=None, one=False):
-        """Run one verb; its rows as dicts. A wrong exit status, a line that is not a JSON object or a row without
-        the contract's fields is a problem."""
+    def run(self, *args):
+        """Run one verb as the runner would, watching what it starts; None, with the problem said, when it could not be run."""
         said = f"{self.slot} {' '.join(args)}"
-        try:
-            r = subprocess.run([str(self.ws / 'slots' / self.slot), *args], cwd=self.ws, capture_output=True, text=True, timeout=60,
-                               stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            self.problems.append(f'{said}: could not be run ({e})')
+        with tempfile.TemporaryFile('w+') as out, tempfile.TemporaryFile('w+') as err:
+            try:
+                p = subprocess.Popen([str(self.ws / 'slots' / self.slot), *args], cwd=self.ws, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=err, text=True)
+            except OSError as e:
+                self.problems.append(f'{said}: could not be run ({e})')
+                return None
+            seen, deadline = set(), time.monotonic() + 60
+            while p.poll() is None:
+                seen |= credentials_in_arguments(p.pid)
+                if time.monotonic() > deadline:
+                    p.kill()
+                    p.wait()
+                    self.problems.append(f'{said}: could not be run (no answer in 60 seconds)')
+                    return None
+                time.sleep(0.02)
+            if seen:
+                self.problems.append(f"{said}: {', '.join(sorted(seen))} in the arguments of a program it ran, where any user of "
+                                     'the machine can read it: pass a credential on standard input or in a file only the adapter reads')
+            out.seek(0)
+            err.seek(0)
+            return subprocess.CompletedProcess(p.args, p.returncode, out.read(), err.read())
+
+    def call(self, *args, status=0, fields=None, one=False, bare=False):
+        """Run one verb; its rows as dicts. A wrong exit status, a line that is not a JSON object, a row without the
+        contract's fields, or a `bare` row that carries a body is a problem."""
+        said = f"{self.slot} {' '.join(args)}"
+        r = self.run(*args)
+        if r is None:
             return []
         if r.returncode != status:
             self.problems.append(f'{said}: exit {r.returncode}, the contract says {status}: {r.stderr.strip()[:120]}')
@@ -53,6 +106,9 @@ class Check:
             missing = [f for f in fields or () if f not in row]
             if missing:
                 self.problems.append(f'{said}: a row lacks {", ".join(missing)}')
+            carried = [f for f in BODY if bare and f in row]
+            if carried:
+                self.problems.append(f'{said}: a row carries {", ".join(carried)}: it holds ids, state, title, link and one line, never a body')
         if one and len(rows) != 1:
             self.problems.append(f'{said}: prints {len(rows)} rows, the contract says exactly one')
         return rows
@@ -67,35 +123,60 @@ class Check:
         if not ok:
             self.problems.append(f'{self.slot}: {what}')
 
+    def refuses(self, *args):
+        """A verb on an id outside the team's project: any answer but a refusal that prints nothing is a problem."""
+        r = self.run(*args)
+        if r is not None and (r.returncode == 0 or r.stdout.strip()):
+            self.problems.append(f"{self.slot} {' '.join(args)}: answers for an item outside the team's project; the contract "
+                                 'says refuse it, reads included')
+
 
 def tracker(c, write):
-    c.call('list', fields=ITEM)
-    c.call('search', 'contract', fields=ITEM)
+    shown = c.call('list', fields=ITEM) + c.call('search', 'contract', fields=ITEM)
+    if c.foreign:
+        c.refuses('read', c.foreign)
+        c.expect(c.foreign not in {r.get('id') for r in shown}, f"list or search shows {c.foreign}, an item outside the team's project")
     if not write:
         return
-    made = c.call('create', c.draft('title: contract check\n\nMade by the contract check. Safe to close.\n'), fields=('id',), one=True)
+    c.expect(c.foreign, "--write also checks that an id outside the team's project is refused: give --foreign <the id of an item "
+                        'in another test project>')
+    made = c.call('create', c.draft('title: contract check\nblocked: yes\n\nMade by the contract check. Safe to close.\n'),
+                  fields=('id',), one=True)
     key = made[0]['id'] if made and 'id' in made[0] else None
     if not key:
         return
-    c.call('read', key, fields=(*ITEM, 'body', 'comments'), one=True)
-    claimed = c.call('claim', key, fields=ITEM, one=True)
-    c.expect(claimed and claimed[0].get('assignee'), 'claim leaves the item with no assignee')
+    read = c.call('read', key, fields=(*CLAIMED, 'body', 'comments'), one=True)
+    c.expect(read and read[0].get('blocked') is True, 'create does not set the blocked flag a draft asks for ("blocked: yes")')
+    claimed = (c.call('claim', key, fields=CLAIMED, one=True) or [{}])[0]
+    c.expect(claimed.get('assignee'), 'claim leaves the item with no assignee')
+    c.expect(claimed.get('blocked') is False, 'claim leaves the blocked flag set')
+    c.expect(str(claimed.get('iteration') or '').strip(), 'claim leaves the item in no iteration ("none" when the team works without them)')
+    back = (c.call('read', key, one=True) or [{}])[0]
+    c.expect(all(back.get(f) == claimed.get(f) for f in CLAIMED), 'what claim prints is not what a read shows after it: print the item read back')
     c.call('comment', key, c.draft('a comment from the contract check\n'), one=True)
     read = c.call('read', key, one=True)
     c.expect(read and any('contract check' in str(x.get('text')) for x in read[0].get('comments') or []), 'a comment posted is not read back')
     states = {r.get('state') for r in c.call('list', fields=ITEM)}
     moved = c.call('move', key, 'done', fields=ITEM, one=True)
-    c.expect(moved and moved[0].get('state') != (claimed or [{}])[0].get('state'), f'move does not change the state (states seen: {sorted(map(str, states))})')
-    c.expect(any(r.get('id') == key for r in c.call('list', '--assignee', str((claimed or [{}])[0].get('assignee')))), 'list --assignee does not find the item claimed')
+    c.expect(moved and moved[0].get('state') != claimed.get('state'), f'move does not change the state (states seen: {sorted(map(str, states))})')
+    c.expect(any(r.get('id') == key for r in c.call('list', '--assignee', str(claimed.get('assignee')))), 'list --assignee does not find the item claimed')
+    c.expect(any(r.get('id') == key for r in c.call('search', 'contract', fields=ITEM)),
+             'search does not find the item just moved to done: the prior-art search needs closed items (a search index that '
+             'lags shows the same way: run the check again)')
+    if c.foreign:
+        for args in (('claim', c.foreign), ('assign', c.foreign, 'contract-check'), ('move', c.foreign, 'done'),
+                     ('comment', c.foreign, c.draft('a comment from the contract check\n'))):
+            c.refuses(*args)
 
 
 def ask(c, write):
-    c.call('poll', fields=('id', 'key', 'by', 'text'))
+    c.call('poll', fields=('id', 'key', 'by', 'text'), bare=True)
     if not write:
         return
-    made = c.call('ask', 'contract-check', c.draft('Is the contract check reaching you?\n\na) yes\nb) no\n'), fields=('key',), one=True)
+    made = c.call('ask', 'contract-check', c.draft('Is the contract check reaching you?\n\na) yes\nb) no\n'), fields=('key',), one=True,
+                  bare=True)
     key = made[0].get('key') if made else None
-    c.call('notify', c.draft('A notice from the contract check. No answer is needed.\n'), one=True)
+    c.call('notify', c.draft('A notice from the contract check. No answer is needed.\n'), one=True, bare=True)
     if key:
         c.call('withdraw', key)
     events = []
@@ -134,14 +215,36 @@ def monitoring(c, write):
     c.call('query', c.draft('contains: everything\n'), status=1)
 
 
-CHECKS = {'tracker': tracker, 'ask': ask, 'code-host': code_host, 'monitoring': monitoring}
+def evidence(c, write):
+    if not write:
+        return
+    tmp = Path(tempfile.mkdtemp())
+    f, back, texts, rows = tmp / 'contract-check.txt', tmp / 'back.txt', ('contract check, first\n', 'contract check, second\n'), []
+    for text in texts:
+        f.write_text(text, encoding='utf-8')
+        put = c.call('put', str(f), 'contract-check', fields=('key', 'version', 'sha256'), one=True)
+        rows.append(put[0] if put else {})
+        c.expect(not put or put[0].get('sha256') == hashlib.sha256(text.encode('utf-8')).hexdigest(),
+                 'put prints a sha256 that is not the sha256 of the bytes stored')
+    first, second = rows
+    c.expect(first.get('key') == second.get('key') and first.get('version') != second.get('version'),
+             'a second put of the same file under the same subject is not a new version of the same key: kept evidence is never replaced')
+    c.call('get', str(first.get('key')), str(first.get('version')), str(back), fields=('key', 'version', 'sha256'), one=True)
+    c.expect(back.is_file() and back.read_text(encoding='utf-8') == texts[0], 'get gives back other bytes than the version put')
+    before = back.read_bytes() if back.is_file() else None
+    r = c.run('get', str(first.get('key')), str(second.get('version')), str(back))
+    c.expect(r is None or (r.returncode != 0 and (back.read_bytes() if back.is_file() else None) == before),
+             'get writes over a file that exists: it must refuse and leave the file as it was')
 
 
-def check(ws, slots=SLOTS, write=False):
+CHECKS = {'tracker': tracker, 'ask': ask, 'code-host': code_host, 'monitoring': monitoring, 'evidence': evidence}
+
+
+def check(ws, slots=SLOTS, write=False, foreign=None):
     """Every way the workspace's adapters fall short of the contract, one line each."""
     problems = []
     for slot in slots:
-        c = Check(ws, slot)
+        c = Check(ws, slot, foreign)
         if not (Path(ws) / 'slots' / slot).is_file():
             problems.append(f'{slot}: slots/{slot} is not there')
             continue
@@ -153,14 +256,21 @@ def check(ws, slots=SLOTS, write=False):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    write = '--write' in argv
-    slots = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '--slot']
-    rest = [a for i, a in enumerate(argv) if a != '--write' and a != '--slot' and (i == 0 or argv[i - 1] != '--slot')]
-    if len(rest) != 1 or any(s not in SLOTS for s in slots):
+    write, slots, foreign, rest, words = False, [], None, [], iter(argv)
+    for a in words:
+        if a == '--write':
+            write = True
+        elif a in ('--slot', '--foreign'):
+            value = next(words, '')
+            slots, foreign = (slots + [value], foreign) if a == '--slot' else (slots, value)
+        else:
+            rest.append(a)
+    if len(rest) != 1 or any(s not in SLOTS for s in slots) or foreign == '':
         print(__doc__, file=sys.stderr)
         return 2
-    problems = check(rest[0], slots or SLOTS, write)
-    print('\n'.join(problems) if problems else f"the {', '.join(slots or SLOTS)} adapters meet the contract" + ('' if write else ' (reading verbs only; --write checks the rest)'))
+    problems = check(rest[0], slots or SLOTS, write, foreign)
+    print('\n'.join(problems) if problems else f"the {', '.join(slots or SLOTS)} adapters meet the contract"
+          + ('' if write else ' (reading verbs only; --write and --foreign check the rest)'))
     return 1 if problems else 0
 
 

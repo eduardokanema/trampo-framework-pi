@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Call one of the team's slots: the only way a mode reaches a tracker, a person, a code host or monitoring.
+"""Call one of the team's slots: the only way a mode reaches a tracker, a person, a code host, monitoring or the evidence store.
 
   slot.py WORKSPACE SLOT VERB [ARG...] [--timeout SECONDS]
 
@@ -15,9 +15,33 @@ from pathlib import Path
 import common
 from untrusted import DATA, lines
 
-SLOTS = ('tracker', 'ask', 'code-host', 'monitoring')
+SLOTS = ('tracker', 'ask', 'code-host', 'monitoring', 'evidence')
 NOT_FILLED, TIMED_OUT = 3, 124
 TIMEOUT = 60
+# the tracker verbs that change an item that exists; under an agent's name each waits for the ownership re-read
+ITEM_WRITES = ('claim', 'assign', 'move', 'comment')
+
+
+def not_agents(ws, name, call):
+    """Why this call, made under an agent's name, must not run: a write to a tracker item the agent no longer holds in an
+    agent state, or a notice or question longer than one line. None in a person's clone."""
+    tracked, asked = name == 'tracker' and call[0] in ITEM_WRITES, name == 'ask' and call[0] in ('notify', 'ask')
+    if not (tracked or asked):
+        return None
+    import agent
+    who = agent.acting(ws)
+    if not who:
+        return None
+    if tracked:
+        why = agent.not_ours(ws, who, call[1] if len(call) > 1 else '')
+        return why and f'{why}. This clone acts as the agent {who}, which writes only to an item assigned to it in one of its states'
+    try:
+        text = (Path(ws) / call[1 if call[0] == 'notify' else 2]).read_text(encoding='utf-8')
+    except (IndexError, OSError, ValueError) as e:
+        return (f'This clone acts as the agent {who}, and the {call[0]} is refused: its text could not be read to check it '
+                f'holds one line ({type(e).__name__})')
+    why = agent.unfit(text, asking=call[0] == 'ask')
+    return why and f'This clone acts as the agent {who}, and the {call[0]} is refused: {why}'
 
 
 def unapproved(ws, name, call):
@@ -64,6 +88,10 @@ def main(argv=None):
     if gate:
         print(f'"{gate}" is a gated action and this session holds no recorded yes for it that names what this call names. '
               'Type the command plainly so the gate can ask an approver, and run it again after their yes', file=sys.stderr)
+        return 2
+    why = not_agents(ws, name, call)
+    if why:
+        print(why, file=sys.stderr)
         return 2
     try:
         r = subprocess.run([str(Path(ws) / rel), *call], cwd=ws, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)

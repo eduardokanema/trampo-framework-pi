@@ -22,6 +22,8 @@ the workspace folder. You run the commands; the person does not.
 ### 0. Route
 
 - A work item to build or investigate: kind `card`, then hand to the `card` skill.
+- Several items driven together as one run: kind `run`, then hand to the `controller` skill.
+- A change someone else wrote, to review: kind `review`, then hand to the `review` skill.
 - An alarm, a notice or a report to judge: kind `triage`, with `--source <channel>`, then hand to the `triage` skill.
 - Anything else (research, a write-up, a change to the workspace itself): kind `adhoc`, and this skill's steps are the
   whole mode, with the team's `modes/adhoc.md`.
@@ -49,7 +51,8 @@ Look for the record on the team's branch (`sessions/<subject>/session.md`, or `i
 
 It prints `opened <sid>`, or `resumed <sid>` when the last session on the subject parked: a parked ledger has no end,
 so the same sid carries on and nothing is written. After an end, a new sid is opened whose note names the last one.
-From here the prompt hook records every prompt as a touch. Put the sid in the record's header.
+From here the prompt hook records every prompt as a touch. Put the sid in the record's header. Then tell the person, in one block: whether the session was opened or resumed, its
+sid, the full path of the record, and on a resume the restated Next, Open and Decisions.
 
 ### 4. Seed the task list
 
@@ -106,7 +109,9 @@ backfill. On yes, `EV open ... --note backfilled` and carry on. On no, go to ste
 Everything this session wrote goes to the team's branch now, its ledger (`telemetry/events/<sid>.jsonl`) and any file a
 shell command wrote included; the stop hook names what is left. Commit by name (`git commit -m '<message>' -- <paths>`,
 after `git add <path>` for a new file), then the sync script the stop hook names. Never `add -A`, and never pull,
-stash or rebase in a shared checkout. Another session's files are not yours: touch none. On a shared folder
+stash or rebase in a shared checkout. Another session's files are not yours: touch none. When they block the share, find the owning session from the ledgers
+and tell the person its name and the age of each blocking file; an unattended agent sends that through `ask notify`
+instead. On a shared folder
 (storage: files) memory files are written through `EV journal` and there is nothing to push.
 
 ### 4. Report

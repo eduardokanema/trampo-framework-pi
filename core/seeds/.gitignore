@@ -1,8 +1,12 @@
 # Per-machine state of this copy: never shared
 .trampo/state/
+.trampo/agents/
+sessions/*/agent-words/
 
 # No real user data in git. Documents, archives, screenshots and recordings stay out by default:
-# keep them in the evidence store and commit a reference, or add one by name with `git add -f` when it is meant for the workspace.
+# put one derived from production in the evidence slot and commit the row it prints, or add one by name with `git add -f`
+# when it is meant for the workspace. A file fetched back from the evidence slot goes in .trampo/evidence/.
+.trampo/evidence/
 *.pdf
 *.doc
 *.docx

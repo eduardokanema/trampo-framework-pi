@@ -3,7 +3,8 @@
 team: <team name>
 storage: git            # git, or files for a team with no git (a shared folder)
 branch: main
-core_version: 0.6.0
+timezone: <IANA zone, e.g. Europe/Paris>   # the zone times a person reads are given in
+core_version: 0.6.1
 
 # Who may approve a gated action. One owner lists one name. On git the name is the person's git user name.
 approvers: []
@@ -19,6 +20,27 @@ repositories: []
 #   send to a client: send-reply\.sh|/outbox/
 # backstops:
 #   send to a client: the mail account's send permission is held by two named people
+
+# What every worker is started under. allowed_domains: each host a worker may dial, by its full name, never a wildcard;
+# a run's readiness record gives each item its own share of them. forbidden_domains: the production hosts; one on or
+# under any of them is refused by dispatch and the health check. credential_dirs: the folders that hold people's own
+# cloud and service credentials; no worker reads or writes them. credential_env: NAME=value lines every worker starts
+# with, pointing its tools at credentials that reach the test accounts only. No worker starts until each command
+# under probe_must_pass exits 0 (the test account answers) and each under probe_must_fail exits non-zero (a
+# production one does not), each run with those variables. A probe is one program and its plain arguments.
+# run:
+#   allowed_domains:
+#     - registry.example.test
+#   forbidden_domains:
+#     - prod.example.test
+#   credential_dirs:
+#     - ~/.cloud-credentials
+#   credential_env:
+#     - CLOUD_CONFIG_FILE=/home/worker/.cloud-test/config
+#   probe_must_pass:
+#     - cloud-cli whoami --profile test
+#   probe_must_fail:
+#     - cloud-cli whoami --profile production
 
 # Off by default. `ask-first` makes a file change outside the workspace wait for an approver; setup turns it on when
 # the team's changes pass no review before they take effect.
@@ -36,6 +58,7 @@ hooks:
   needs-you: block
   session-sync: block
   prepush: block
+  worker-guard: log
 
 grants:
   review_days: 90

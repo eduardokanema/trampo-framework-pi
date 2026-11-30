@@ -6,7 +6,7 @@ One controller session drives a set of work items to done. It never implements: 
 
 ## Readiness
 
-Before the first dispatch, once. Look up what can be looked up; prove each capability with a read-only check; then ask the owner every remaining question in one numbered list, each with a default. Record the answers and write the verdict in the first line of `readiness.md`. A question that comes up later and was not asked here is a readiness defect: record it as one.
+Before the first dispatch, once, through the core `readiness` skill. Look up what can be looked up; prove each capability with a read-only check; then ask the owner every remaining question in one numbered list, each with a default. Record the answers and write the verdict in the first line of `readiness.md`. A gap found later parks the item that found it, and the skill's mid-run pass sweeps the remaining steps of every item before one ask. Each point in that ask is a readiness defect: record it as one.
 
 When the run starts from a plan and its items do not exist yet, first test whether the plan is a good one with `/trampo-practices:grill-me`, until the owner and you agree on every decision in it or mark it open with who answers it. Then draft the items: the epic and its items with `/trampo-planning:write-epic`, then each story's criteria with `/trampo-planning:write-acceptance-criteria` and each task's or bug's body with `/trampo-planning:write-task-description`. The drafts go to the owner with the questions, and creating them in the tracker is a separate step the owner approves. An existing item whose acceptance criteria cannot be checked gets a redraft from `/trampo-planning:write-acceptance-criteria`, asked as one numbered question with that draft as its default.
 
@@ -16,7 +16,7 @@ When the run starts from a plan and its items do not exist yet, first test wheth
 
 ## Dispatch
 
-Per item: make a worktree on a new branch, write the brief from the template, then `run.py dispatch <item> --brief <file> --worktree <dir>`. It refuses without readiness, with an unready need, with an open blocker, or with a brief that has an open point. Type the printed command in the shell yourself. Then `run.py write` the move and the worker's name. Workers load only what the dispatch settings give them: the gates apply in their worktree through the binding `dispatch` writes, and `run.py state` says per worker whether the gate hook was seen.
+Per item: make a worktree on a new branch, write the brief from the template, then `run.py dispatch <item> --brief <file> --worktree <dir>`. It refuses without readiness, without the item's line under the readiness record's `## Hosts` (the worker gets exactly those hosts), with a wildcard or production host on the team's list, with a worker credential probe that does not hold, with an unready need, with an open blocker, or with a brief that has an open point. Type the printed command in the shell yourself. Then `run.py write` the move and the worker's name. Workers load only what the dispatch settings give them: the gates apply in their worktree through the binding `dispatch` writes, and `run.py state` says per worker whether the gate hook was seen. A worker refused by a hook parks with the exact command; the worker guard's hits are in `.trampo/state/hook-log.jsonl`, each a brief or a sandbox to fix.
 
 ## The phase ladder
 
@@ -33,6 +33,10 @@ List the sessions. Read the phase log. Read each worker's report. Read the items
 ## Close-out of an item
 
 `run.py confirm <item>` reads the item's own records: a session ended done with how its goal was checked, a last QA verdict of PASS in `sessions/<item>/qa-report.md` (or a recorded skip with an approver's yes to closing the item that way), a report with a commit id and no NOT PROVEN, checks passed and no open findings on its review request. It is not re-run by hand. Workers commit and report; you share with the sync script.
+
+## Production reads and shared test environments
+
+Production reads (rule in `AGENTS.md`) run only in this session or its read-only helper through the redacting monitoring slot, never inside a worker's sandbox. A change to a test environment that more than one worker reads is announced to every worker that reads it, with its window, before it is made, and restored afterwards.
 
 ## Rails said again
 

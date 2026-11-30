@@ -51,9 +51,13 @@ hooks. The fields and their lists are in `schemas/event.schema.json`.
 ## Sensitive data
 
 No real user data in the workspace. On git the seeded ignore file refuses documents, archives, screenshots and
-recordings; one meant for the workspace is added by name. The health check warns on text that looks like a secret, an
-email address, a phone number or a street address (guesses from patterns), and on a refused file type git would take.
-The session that sees a warning fixes it.
+recordings; one meant for the workspace is added by name. A file derived from production (an export, a capture, a log
+with personal data) goes to the evidence slot, never into git: `slot.py . evidence put <file> <subject>`, the subject
+being the card or incident id, and the record keeps only the row it prints, its key, version and sha256.
+`slot.py . evidence get <key> <version> .trampo/evidence/<name>` fetches it back into a folder the seeded ignore file
+keeps out of git. While the slot is not filled in, the file stays out of git and a person keeps it. The health check
+warns on text that looks like a secret, an email address, a phone number or a street address (guesses from patterns),
+and on a refused file type git would take. The session that sees a warning fixes it.
 
 ## Sharing
 
