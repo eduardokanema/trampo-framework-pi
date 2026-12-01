@@ -640,6 +640,79 @@ class ReleaseMonitor(World):
         self.assertIn('Verdict: PASS', self.record())
         self.assertEqual(self.notes(), [])
 
+    def deploys(self, *builds):
+        run.slot_rows(self.lead, 'code-host', 'sim-rule', 'deploys', 'on')
+        for build, item in builds:
+            run.slot_rows(self.lead, 'code-host', 'sim-deploy', build, item)
+
+    def test_the_window_opens_at_the_production_deploy_the_code_host_reports(self):
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'passing')
+        self.deploys(('b7', self.items[0]))
+        at = run.slot_rows(self.lead, 'code-host', 'deploys', self.items[0])[0]['at']
+        deployed = agent.when(at)
+        self.assertEqual(self.go(deployed + 20 * 3600), 'quiet')
+        self.assertIn('Verdict: WATCHING', self.record())
+        self.assertIn(f'Window opened: {at}', self.record())
+        self.go(deployed + 25 * 3600)
+        self.assertIn('Verdict: PASS', self.record())
+
+    def test_an_item_not_live_opens_no_window_and_its_fail_names_the_build_before_its_change(self):
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'failing', 'error rate 4 times its baseline')
+        self.deploys(('b6', self.items[1]))
+        self.assertEqual(self.go(), 'quiet')
+        self.assertIn('Verdict: NOT LIVE', self.record())
+        self.assertEqual(self.notes(), [])
+        self.deploys(('b7', self.items[0]), ('b8', self.items[0]))
+        self.assertEqual(self.go(), 'told')
+        self.assertIn(f'{self.items[0]}: release watch FAIL, last good build b6: billing/errors', self.notes()[0])
+        self.assertIn('Last good build: b6', self.record())
+
+    def test_an_item_never_deployed_is_asked_about_for_two_weeks_then_left_and_a_person_told_once(self):
+        self.deploys()
+        self.go()
+        self.assertEqual(self.go(time.time() + 15 * agent.DAY), 'told')
+        self.assertNotIn(self.items[0], agent.load(self.watch, 'release-monitor', 'watching'))
+        self.assertIn('No production deploy was reported within 14 days', self.record())
+        self.assertEqual([n.strip() for n in self.notes()], [f'release-monitor: {self.items[0]}: no production deploy was reported within 14 days of '
+                                        'done, so it is not watched. This is not a pass.'])
+        self.assertEqual(self.go(time.time() + 16 * agent.DAY), 'quiet')
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_a_team_whose_releases_wait_longer_sets_how_long_an_item_may_wait_for_its_deploy(self):
+        (self.watch / 'agents/release-monitor.yaml').write_text('kind: release\nsystems:\n  - billing\nundeployed_days: 30\n')
+        self.deploys()
+        self.go()
+        self.go(time.time() + 15 * agent.DAY)
+        self.assertIn(self.items[0], agent.load(self.watch, 'release-monitor', 'watching'))
+        self.assertIn('no production deploy yet', self.record())
+        self.go(time.time() + 31 * agent.DAY)
+        self.assertNotIn(self.items[0], agent.load(self.watch, 'release-monitor', 'watching'))
+        self.assertIn('within 30 days of done', self.notes()[0])
+
+    def test_a_window_a_0_6_1_tick_opened_keeps_its_time_after_the_upgrade(self):
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'passing')
+        then = time.time() - 23 * 3600
+        agent.mark(self.watch, 'release-monitor', 'watching', json.dumps({self.items[0]: then}))
+        agent.mark(self.watch, 'release-monitor', 'seen', json.dumps({self.items[0]: then}))
+        self.deploys(('b7', self.items[0]))
+        self.assertEqual(self.go(), 'quiet')
+        self.assertIn(f'Window opened: {agent.stamp(then)}', self.record())
+        self.go(time.time() + 2 * 3600)
+        self.assertIn('Verdict: PASS', self.record())
+
+    def test_a_deploy_answer_that_cannot_be_used_opens_the_window_at_this_tick_and_is_said_once(self):
+        prog = self.watch / 'slots/code-host'
+        prog.write_text('#!/bin/sh\necho \'{"deploy": "D1", "at": "2026-11-30T01:02:03", "build": "b7", "last_good": "b6"}\'\n')
+        run.slot_rows(self.lead, 'monitoring', 'sim-check', 'billing', 'errors', 'passing')
+        now = time.time()
+        self.assertEqual(self.go(now), 'told')
+        self.assertIn(f'Window opened: {agent.stamp(now)}', self.record())
+        self.assertNotIn('Last good build', self.record())
+        self.assertEqual(len(self.notes()), 1)
+        self.assertIn('the deploy the code host reported cannot be used', self.notes()[0])
+        self.assertEqual(self.go(now + 60), 'quiet')
+        self.assertEqual(len(self.notes()), 1)
+
 
 class ReviewAgent(World):
     """The review agent: one worker per change and head, its findings checked and posted by code, what people said of
@@ -1069,6 +1142,8 @@ class Foundation(World):
         self.assertEqual(cfg['kind'], 'review')
         for field in ('assignee', 'cap', 'interval', 'launch', 'review_minutes'):
             self.assertIn(field, cfg)
+        self.call('new', 'releases', 'release')
+        self.assertEqual(common.parse_yaml((self.bot / 'agents/releases.yaml').read_text())['undeployed_days'], 14)
         with self.assertRaises(SystemExit):
             self.call('new', 'sec-agent', 'review')
         with self.assertRaises(SystemExit):

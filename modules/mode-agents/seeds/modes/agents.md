@@ -20,7 +20,7 @@ Each tick: is each watched agent alive (a tick within twice its interval), movin
 
 ## The release monitor
 
-After an item is done it reads the checks of the systems the definition lists for `window_hours`, writes `sessions/release-monitor/<item>.md`, and posts only a failing verdict. No checks reported counts as failing.
+After an item is done it reads the checks of the systems the definition lists for `window_hours`, writes `sessions/release-monitor/<item>.md`, and posts only a failing verdict. No checks reported counts as failing. The window opens at the item's production deploy when the code-host slot answers `deploys` from the team's own flow, and a FAIL names the last good build; an item with no deploy within `undeployed_days` of done (14 by default) is left unwatched and a person told once. A team without that step watches from the tick that first sees the item done.
 
 ## Card triage
 

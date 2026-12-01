@@ -7,9 +7,12 @@ Runs the team's own program at <workspace>/slots/<slot> with the verb and argume
 it answers marked as data. The contract of each slot is in protocols/slots.md. Exit: the slot's own status, 3 when the
 slot is not filled in, 124 when it did not answer in time, 2 when the call itself is refused.
 """
+import json
 import os
+import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import common
@@ -20,6 +23,51 @@ NOT_FILLED, TIMED_OUT = 3, 124
 TIMEOUT = 60
 # the tracker verbs that change an item that exists; under an agent's name each waits for the ownership re-read
 ITEM_WRITES = ('claim', 'assign', 'move', 'comment')
+# a verb a team leaves out when its own flow has no answer to it: it exits 3, and what reads it keeps its behaviour from before
+OPTIONAL = {('code-host', 'deploys'): 'the release monitor opens each window at the tick that first sees an item done'}
+DEPLOY = ('deploy', 'at', 'build', 'last_good')
+DEPLOYS_MAX, DEPLOYS_CHARS = 20, 16 * 1024
+DEPLOY_NAME = re.compile(r'[\w#@][\w .#@:+/-]{0,79}', re.ASCII)
+# a clock that runs ahead of the code host's by a little still reads its deploy as past
+CLOCK_SKEW = 300
+# no deploy is older, and the record could not write a time before year 1 back as a date
+SINCE_2000 = 946684800
+
+
+def deploy_row(row, now):
+    """(the row with `at` in seconds, None), or (None, why the release monitor cannot use it)."""
+    if not isinstance(row, dict):
+        return None, 'a line is not one JSON object'
+    names = [f for f in ('deploy', 'build', 'last_good') if not (isinstance(row.get(f), str) and DEPLOY_NAME.fullmatch(row[f]))]
+    if names:
+        return None, f"{', '.join(names)} is not a name of 1 to 80 letters, digits, spaces and _#@.:+/-"
+    at = row.get('at')
+    try:
+        t = datetime.fromisoformat(at.replace('Z', '+00:00')) if isinstance(at, str) and len(at) <= 40 else None
+    except ValueError:
+        t = None
+    if t is None or t.tzinfo is None or not SINCE_2000 <= t.timestamp() <= now + CLOCK_SKEW:
+        return None, 'at is not a past time with its offset, such as 2026-11-30T01:02:03Z'
+    return {**{f: row[f] for f in DEPLOY}, 'at': t.timestamp()}, None
+
+
+def deploy_rows(text, now):
+    """(rows, None): the production deploys a code host printed for one item, oldest first, or (None, why) when the answer
+    cannot be used. It is data from outside, so a time that does not parse never opens a window."""
+    if len(text) > DEPLOYS_CHARS:
+        return None, f'it printed over {DEPLOYS_CHARS} characters'
+    rows = []
+    for line in filter(str.strip, text.splitlines()):
+        try:
+            row, why = deploy_row(json.loads(line), now)
+        except (ValueError, RecursionError):
+            row, why = None, 'a line is not one JSON object'
+        if why:
+            return None, why
+        rows.append(row)
+    if len(rows) > DEPLOYS_MAX:
+        return None, f'it reported {len(rows)} deploys, over the {DEPLOYS_MAX} read for one item'
+    return sorted(rows, key=lambda r: r['at']), None
 
 
 def not_agents(ws, name, call):

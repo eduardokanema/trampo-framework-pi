@@ -25,6 +25,8 @@ agents/NAME.yaml:
   watches: (monitor) one agent name per line
   stuck_hours / dirty_hours: (monitor) limits, default 8 and 1
   systems / window_hours: (release) the systems whose checks are read, and how long an item is watched after it is done (default 24)
+  undeployed_days: (release) how long a done item waits for the production deploy the code host reports before it is left
+                   unwatched and a person told (default 14); only with the code host's deploys step
 
 The foundation every agent goes through: `begin` (definition, beat, pause), `start` (one worker under the cap), `tell`
 (a person told at most once per subject per window), `ledger`, `candidate` (a memory entry a person accepts or
@@ -52,6 +54,7 @@ import approval
 import common
 import event
 from run import ITEM_ID, collides, credential_env, credentials_unproven, slot_rows, worker_config
+from slot import NOT_FILLED, deploy_rows
 from untrusted import read_held, shown, walked
 
 # the order every agent keeps when goals pull apart
@@ -615,6 +618,36 @@ def monitor(ws, name, now=None, dry=False):
     return finish(ws, name, 'quiet' if not found else 'known', [t for _, t, _ in found])
 
 
+def deploys(ws, item, now):
+    """(rows, None): the item's production deploys from the code host's optional step, oldest first, none while it is not
+    live; (None, None) when the team has not filled the step; (None, why) when its answer cannot be used."""
+    prog = Path(ws) / 'slots' / 'code-host'
+    if not prog.is_file():
+        return None, None
+    try:
+        r = subprocess.run([str(prog), 'deploys', item], cwd=ws, capture_output=True, text=True, errors='replace', timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f'the code host did not answer ({type(e).__name__})'
+    if r.returncode == NOT_FILLED:
+        return None, None
+    if r.returncode:
+        return None, f'the code host failed with exit {r.returncode}'
+    return deploy_rows(r.stdout, now)
+
+
+def opened(ws, item, now):
+    """(watch, why): the item's window opens at its latest production deploy and names the builds production ran before its
+    change; at this tick when the team has not filled the step, or when its answer cannot be used, which `why` says. The
+    watch is None while the item is not live."""
+    rows, why = deploys(ws, item, now)
+    if not rows:
+        return (None, None) if rows == [] else ({'since': now}, why)
+    builds = {r['build'] for r in rows}
+    # a redeploy's last good build is itself a build of this change, so it is nothing to go back to
+    return {'since': rows[-1]['at'], 'last_good': list(dict.fromkeys(r['last_good'] for r in rows if r['last_good'] not in builds))}, None
+
+
 def release(ws, name, now=None, dry=False):
     now = now or time.time()
     cfg, held = begin(ws, name, now, dry)
@@ -628,8 +661,36 @@ def release(ws, name, now=None, dry=False):
         if row['id'] not in seen and ITEM_ID.fullmatch(str(row['id'])):
             seen[row['id']] = now
             if started:
-                watching[row['id']] = now
-    for item, since in list(watching.items()):
+                watching[row['id']] = {'since': None}
+    for item, watch in list(watching.items()):
+        rec = Path(ws) / 'sessions' / 'release-monitor' / f'{item}.md'
+        # 0.6.1 kept only the time a window opened
+        watch = watch if isinstance(watch, dict) else {'since': watch}
+        if watch['since'] is None:
+            watch, why = opened(ws, item, now)
+            fallback = f'{item}: the deploy the code host reported cannot be used ({why}), so its window opens at this tick'
+            if why and dry:
+                notes.append(f'would tell: {fallback}')
+            elif why and tell(ws, name, [f'{item}:deploys'], fallback, now, every=float('inf')):
+                notes.append(fallback)
+            if watch is None:
+                days = float(cfg.get('undeployed_days', 14))
+                left = now - float(seen.get(item, now)) > days * DAY
+                gone = f'{item}: no production deploy was reported within {days:g} days of done, so it is not watched. {NOT_A_PASS}.'
+                if dry:
+                    notes.append(f'would tell: {gone}' if left else f'{item}: NOT LIVE, nothing to tell')
+                    continue
+                if left:
+                    del watching[item]
+                    if tell(ws, name, [f'{item}:undeployed'], gone, now, every=float('inf')):
+                        notes.append(gone)
+                rec.parent.mkdir(parents=True, exist_ok=True)
+                rec.write_text(f'# Release watch: {item}\n\nVerdict: NOT LIVE\n\n' + (
+                    f'No production deploy was reported within {days:g} days of done, so it is not watched.\n' if left else
+                    'The code host reports no production deploy yet. The window opens at it.\n'), encoding='utf-8')
+                continue
+            watching[item] = watch
+        since, good = float(watch['since']), watch.get('last_good') or []
         bad = []
         for system in common.listed(cfg, 'systems'):
             checks = slot_rows(ws, 'monitoring', 'checks', system)
@@ -642,10 +703,12 @@ def release(ws, name, now=None, dry=False):
         if dry:
             notes += [f'would tell: {item}: {b}' for b in bad if f'{item}:{b}' not in told] or [f'{item}: {verdict}, nothing to tell']
             continue
-        rec = Path(ws) / 'sessions' / 'release-monitor' / f'{item}.md'
         rec.parent.mkdir(parents=True, exist_ok=True)
-        rec.write_text(f'# Release watch: {item}\n\nVerdict: {verdict}\n\n' + ''.join(f'- {b}\n' for b in bad), encoding='utf-8')
-        if bad and tell(ws, name, [f'{item}:{b}' for b in bad], f'{item}: release watch FAIL: ' + '; '.join(bad), now, every=float('inf')):
+        rec.write_text(f'# Release watch: {item}\n\nVerdict: {verdict}\n\nWindow opened: {stamp(since)}\n\n'
+                       + (f"Last good build: {', '.join(good)}\n\n" if good else '') + ''.join(f'- {b}\n' for b in bad), encoding='utf-8')
+        # the build to go back to comes first, so the notice's length cap never cuts it
+        fail = f"{item}: release watch FAIL{', last good build ' + ', '.join(good) if good else ''}: "
+        if bad and tell(ws, name, [f'{item}:{b}' for b in bad], fail + '; '.join(bad), now, every=float('inf')):
             notes.append(f'{item}: FAIL told')
         if over and not bad:
             del watching[item]
@@ -662,7 +725,7 @@ def release(ws, name, now=None, dry=False):
 KINDS = {'card': tick, 'monitor': monitor, 'release': release, 'review': 'review_agent'}
 FIELDS = {'card': 'assignee: {name}\ncap: 1\ninterval: 15\nlaunch: agents/launch-{name}.sh\nstop: agents/stop-{name}.sh\n',
           'monitor': 'interval: 15\nwatches:\n  - <agent name>\nstuck_hours: 8\ndirty_hours: 1\n',
-          'release': 'interval: 15\nsystems:\n  - <system name>\nwindow_hours: 24\n'}
+          'release': 'interval: 15\nsystems:\n  - <system name>\nwindow_hours: 24\nundeployed_days: 14\n'}
 
 
 def kind_of(kind):

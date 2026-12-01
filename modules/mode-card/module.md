@@ -1,6 +1,6 @@
 ---
 name: mode-card
-version: 0.6.1
+version: 0.6.2
 kind: card
 seeds:
   - seeds/modes/card.md

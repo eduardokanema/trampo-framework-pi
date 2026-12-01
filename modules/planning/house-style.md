@@ -45,6 +45,8 @@ done and the team agrees its size was right. An empty table means the estimate n
 - LEAN is the default depth: a one-line story, one to three scenarios, exact copy quoted, the design linked.
 - FULL is for money movement, a decision about a person (approve, decline, refer), regulated output, personal data
   newly exposed or moved, a field contract with another system, or persistence the team relies on.
+- Each class of mistake found in the team's own items (at a premise check, in a review) is added here as one rule,
+  and every draft keeps it.
 
 ## Drafts
 

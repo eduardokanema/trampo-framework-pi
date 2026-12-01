@@ -272,6 +272,14 @@ def code_host(verb, args):
             ref, finding = need(args, 2, 'code-host resolve <review> <finding>')
             for f in review(ref)['findings']:
                 f['state'] = 'resolved' if f['id'] == finding else f['state']
+        elif verb == 'deploys' and db['rule'].get('deploys'):
+            item = need(args, 1, 'code-host deploys <item>')[0]
+            out(*[{f: d[f] for f in ('deploy', 'at', 'build', 'last_good')} for d in db.get('deploys', []) if item in d['items']])
+        elif verb == 'sim-deploy':
+            build, _ = need(args, 2, 'code-host sim-deploy <build> <item>...')
+            done = db.setdefault('deploys', [])
+            last_good = done[-1]['build'] if done else 'none'
+            done.append({'deploy': f'D{len(done) + 1}', 'at': now(), 'build': build, 'last_good': last_good, 'items': args[1:]})
         elif verb == 'sim-check':
             ref, name, state = need(args, 3, 'code-host sim-check <review> <name> <passed|failed|running>')
             review(ref)['checks'][name] = state
@@ -283,7 +291,7 @@ def code_host(verb, args):
             ref, count = need(args, 2, 'code-host sim-behind <review> <commits>')
             review(ref)['behind'] = int(count)
         elif verb == 'sim-rule':
-            name, value = need(args, 2, 'code-host sim-rule <approvals|checks|agents> <value>')
+            name, value = need(args, 2, 'code-host sim-rule <approvals|checks|agents|deploys> <value>')
             db['rule'][name] = value.split(',') if name == 'agents' else int(value) if name == 'approvals' else value == 'on'
         elif verb in ('sim-approve', 'sim-merge'):
             r, rule, who = review(need(args, 1, f'code-host {verb} <review>')[0]), db['rule'], me()

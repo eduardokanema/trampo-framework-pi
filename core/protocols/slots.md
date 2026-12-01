@@ -34,7 +34,9 @@ only through a slot: a named place the team fills, in its own workspace, with it
   create`), with its backstop under `backstops:`. The backstop is the control outside the hook: a credential the slot
   does not hold, or a rule on the other system's side.
 
-A team may leave out a verb it has no use for. A mode names a slot and a verb, never a product.
+A team may leave out a verb it has no use for. A mode names a slot and a verb, never a product. An optional verb, listed
+in `OPTIONAL` in `slot.py`, depends on the team's own flow: left out, it answers `3`, what reads it keeps its behaviour from
+before the verb existed, and the contract check passes with a note. `code-host deploys` is the one optional verb.
 
 ## tracker
 
@@ -96,8 +98,18 @@ Where the team's code is reviewed and built.
 | `code-host describe <review> <file>` | replaces the review request's description | nothing |
 | `code-host comment <review> <file>` | posts findings, one per paragraph, each may open with a `severity:` line | how many findings the request holds |
 | `code-host resolve <review> <finding>` | marks a finding as dealt with | nothing |
+| `code-host deploys <item>` | optional: the production deploys of the tracker item's change, as the team's own flow links an item to its change and its builds | a row per deploy: `deploy` (its id), `at` (when it reached production, ISO 8601 with its offset, such as `2026-11-30T01:02:03Z`), `build` (the build it put live), `last_good` (the build production ran before it); nothing for an item not live yet, an unknown one included |
 
 Merging and approving are not verbs: a person does them.
+
+**What the release monitor does with `deploys`.** It opens an item's window at the latest deploy reported, and a FAIL
+names the last good build: the `last_good` of each deploy that is not itself one of the item's builds, so a redeploy
+names the build from before the change. An item with no deploy yet opens no window; it is asked again each tick for
+the definition's `undeployed_days` (14 by default) after done, then left unwatched and a person told once. The answer
+is data from outside, checked before use: at most 20 rows and 16384 characters, `deploy`, `build` and `last_good` each
+1 to 80 letters, digits, spaces and `_ # @ . : + / -`, and `at` a past time with its offset. An answer that fails any
+of it, a failed call or no answer opens the window at that tick, as without the step, and a person is told once. A team
+that leaves the verb out keeps the window opening at the tick that first sees an item done.
 
 ## monitoring
 
@@ -143,5 +155,7 @@ simulation stands in for: `ask sim-answer <key> <words>` (a person answers in th
 clone's git user name), `ask sim-open`, `ask sim-notes`, `code-host sim-check`, `sim-behind`, `sim-push` (a new head commit), `sim-rule`,
 `sim-approve` and `sim-merge` (a build finishes, a reviewer approves, a person merges, under a branch rule that
 counts approvals, wants every check passed and no open blocker, and refuses the names listed as agents),
+`code-host sim-deploy <build> <item>...` (a build carrying those items reaches production; the mock answers `deploys`
+only after `sim-rule deploys on`, so by default it is a team without the step),
 `monitoring sim-alarm`, `sim-clear`, `sim-check` and `sim-log`. A real adapter has none of them, and a mode never
 calls one.

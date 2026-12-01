@@ -1696,3 +1696,12 @@ A workspace sets `core_version: 0.6.1`.
 
 - Resolving a finding on the code host without a reply still counts it as accepted. It changes the counts only; recorded as a known limit.
 - The skip of the intake wait for an unattended worker is not built: it needs a verdict a worker cannot write.
+
+### 0.6.2 (2026-12-01): the deploy step and card build rules
+
+| Item | Label | What it does |
+| --- | --- | --- |
+| The deploy step is each team's own, and optional | owner decision 2026-11-30 | `code-host deploys <item>` answers, from the team's own flow, the production deploys of an item's change, each with its time and build and the last good build before it. When answered, the release monitor opens each window at the latest deploy and a FAIL names the last good build. Left out (exit 3), the window opens at the tick that first sees the item done, and the contract check passes with a note. In the owner's words: "it will depend on the team, because it's based on our agile process, but other companies can have different flows." |
+| How long an item waits for its deploy is the team's | new | `undeployed_days` in the release definition, 14 by default, because release trains differ; an item left unwatched is told once, since silence never approves |
+| Card build rules are prose, each said once at its step | restores the practice it was built from | Eleven rules join the card mode where they apply, and a test fails if one moves section or is said twice. The product-repository rule has no code check: no Trampo code reads a product repository's diff, and telling a note from documentation is a judgment |
+| A discrepancy class goes to the team's house style | restores the practice it was built from | A team cannot edit a part's skill in place; the house style it owns wins over the skills, and the criteria skill keeps its rules in every draft |

@@ -4,6 +4,26 @@ What changes for a team using Trampo, newest first. The format follows Keep a Ch
 change are in `docs/decisions.md`. An entry marked (gap filler) or (new) is this product's own and not the practice it
 was built from. Unless an entry says more, upgrading means setting `core_version` in `workspace.yaml` to the new version.
 
+## [0.6.2] - 2026-12-01
+
+### Added
+
+- An optional code-host step, `code-host deploys <item>` (owner decision 2026-11-30). A team's program answers it from its own flow with a row per production deploy of the item's change (`deploy`, `at`, `build`, `last_good`). When it does, the release monitor opens each window at the latest deploy and a FAIL names the last good build first. An item not live yet opens no window: it is asked about for `undeployed_days` after done (14 by default, set in the release definition like `window_hours`), then left unwatched and a person is told once, with "This is not a pass". A team that leaves the step out (exit 3) keeps the window at the tick that first sees the item done, and the contract check passes with a note. The mock answers it after `code-host sim-rule deploys on`, and `code-host sim-deploy <build> <item>...` records a deploy.
+
+### Changed
+
+- `agent.py new <name> release` writes `undeployed_days: 14`. Existing release definitions get the default; a team whose release train runs fortnightly or monthly adds a longer value. Copy the new "The release monitor" lines from the agents mode seed into your `modes/agents.md`, and the `deploys` lines from the `slots/code-host` seed into your own program when you fill the step.
+- Card build rules (restore the practice they were built from), each said once in the card mode seed at the step it applies to: a build brief quotes how the repository already handles what it changes and the team's standards, and never prescribes what they forbid; money tests use the card's own figures, and a rounding mutation must fail one of them; a plan check runs before the person sees the plan; a helper's test result is recorded only after the main thread has run it again; an outside field no logged payload has shown gets an explicit fallback; a review finding is checked for a shared cause and fixed where the callers route through; a spike is a build run; the goal file wins over a stale stored goal; optional packaging never delays a handover; no note, plan or runbook goes into a product repository. At close-out, each class of discrepancy the premise check found becomes one rule in the team's house style, which the criteria skill keeps in every draft. Copy the new lines from the card mode seed into your `modes/card.md`, and the new Acceptance criteria line into your own house style if you have one.
+
+### Security
+
+- The deploy answer is checked as outside data: at most 20 rows and 16384 characters, names of 1 to 80 plain characters, and a past time with its offset. An answer that fails these checks, a failed call or a timeout opens the window at that tick and tells a person once.
+
+### Known limits
+
+- One window per item, at the latest deploy reported when it goes live: a later redeploy does not reopen it. The contract check cannot create a deploy, so it checks the rows only for an item the program reports.
+- No note, plan or runbook in a product repository is a written rule only: no Trampo code reads a product repository's diff, and telling a note from documentation the change needs is a judgment.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

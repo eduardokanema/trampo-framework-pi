@@ -85,7 +85,7 @@ The agents:
 | Card agent | works `open` and `in progress` items assigned to it, with the card mode's rules | merge, approve, release, create an item, or move an item to `done`. It stops at `ready for release` |
 | Agents monitor | checks each watched agent is alive, moving, tidy and unpaused. Posts one finding per tick, the highest it has not posted in the last day. Each finding is posted at most once a day | edit an agent's definition on its own |
 | Review agent | reviews each open change request with the review mode's rules and the team's accepted standards, one worker per change. Says "not reviewed" on a change it could not review. Writes each finding and each person's accept or reject to the ledger, and keeps a rejection as a candidate lesson. A security finding is never downgraded or dropped to save time | approve, merge, push to a change, resolve a finding, accept a lesson, or stay silent about a change it did not review |
-| Release monitor | after an item is done, reads the checks of the listed systems and records a verdict. No checks reported counts as failing | post anything but a failing verdict |
+| Release monitor | after an item is done, from its production deploy when the code host reports it, reads the checks of the listed systems and records a verdict; a FAIL names the last good build. No checks reported counts as failing | post anything but a failing verdict |
 | Card triage | drafts small items, each with its readiness checks and questions, and shows the drafts | create an item without a recorded approval |
 
 Setting up the card agent:

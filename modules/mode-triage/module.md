@@ -1,6 +1,6 @@
 ---
 name: mode-triage
-version: 0.6.1
+version: 0.6.2
 kind: triage
 seeds:
   - seeds/modes/triage.md

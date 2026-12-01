@@ -20,7 +20,8 @@ prints, its key, version and sha256. **Ledger kind:** `card`.
 4. **Claim the card when this run will build it**: `slot.py . tracker claim <card>`, unless someone else already holds
    it; then say whose it is and change nothing. Read back the row the claim prints: you as the assignee, the current
    iteration, no blocked flag; anything else is told to the person before work starts. A run that only investigates
-   (confirms behaviour, finishes criteria, reviews a proposal) writes no tracker state. In a card session a claim and a
+   (confirms behaviour, finishes criteria, reviews a proposal) writes no tracker state. A spike is a build run: its
+   output is the card's deliverable, so it claims the card and passes the same gates. In a card session a claim and a
    state change need no ask; every other tracker write (a comment, a field) waits for its own yes, and creating an item
    is always draft, show, wait.
 
@@ -48,6 +49,9 @@ Verify every claim the card makes against the code and the data, then write into
 - **Path table for the card's central rule:** state the rule in one sentence, then list every path that can break it
   (each caller, job, retry and error path; search for them), each with its test or the line that shows it cannot be
   reached.
+- **Plan check:** a read-only helper, briefed to break the plan and not to confirm it, reads the goal list, the
+  requirement-to-test map and the path table against the card and the code: a requirement with no slice, a slice that
+  cannot be checked alone, a path the table misses. What it finds is fixed before the person sees the plan.
 - **Readiness**, through the core `readiness` skill on this card alone: its capability checks, each of which reads
   and never writes, and a walk of the card's steps to done, past the review request to release. Its checks and its
   verdict go in the record's Readiness block, and its questions join the open questions. A production data step, a
@@ -68,18 +72,34 @@ Verify every claim the card makes against the code and the data, then write into
 
 These are intake deliverables, produced without being asked, together with the agreed goal written to
 `sessions/<card>/goal.txt` with concrete defaults (who implements, the order of gates, what each check must prove)
-rather than blanks. Wait for the person to confirm the goal list and the answers before slice one. The Readiness
-block's verdict is `Verdict: READY` once nothing in it is open.
+rather than blanks. The file is the goal: a goal stored anywhere else (a loop's, a runner's) keeps the words it was
+given, so when it disagrees with the file, say once which of its clauses are stale and follow the file. Wait for the
+person to confirm the goal list and the answers before slice one. The Readiness block's verdict is `Verdict: READY`
+once nothing in it is open.
 
 ## 2. Slice loop
 
 For each slice, in order: brief a helper to implement it test first (failing test, then code, then tidy); have a
 different helper check it (section 5); record the verdict and actual against estimate on the goal row. A fail goes
-back to the implementer with the evidence. A slice is done when its check passes.
+back to the implementer with the evidence. A slice is done when its check passes. A test result a helper reports is
+recorded only once the main thread has run that test again itself.
 
 Every build brief carries a reuse step: before writing code, the helper searches for what already does the job and
 reuses it, weighing any structural choice with `/trampo-practices:code-principles`. When more than one fix would work,
 choose one with `/trampo-practices:code-principles` and write the choice and its reason in the record's Decisions table.
+
+Every build brief also carries:
+
+- **The repository's own handling and the team's standards:** how the repository already handles what the slice
+  changes (money, dates, ids, writes), found by searching it, and `memory/review/standards.md`, both quoted. The brief
+  never prescribes what either forbids.
+- **Money on the stricter path:** tests built on the card's own figures, and a mutation of the rounding direction that
+  one of them must catch.
+- **An unseen outside field:** a field the slice branches on, from an outside system, that no logged payload has shown
+  yet gets its absent case coded as an explicit fallback and is logged; the question to the outside party goes now,
+  without waiting for the answer.
+- **No notes in the product:** no note, plan or runbook is added to the product repository. Notes sit beside the
+  record, and system facts go to the runbooks at close-out.
 
 On a bug, the first slice reproduces it before anything is fixed, following `/trampo-practices:reproduce-first`.
 
@@ -94,8 +114,10 @@ On a bug, the first slice reproduces it before anything is fixed, following `/tr
    `refuted (<evidence>)` or `asked`. A fix that would change behaviour outside the card goes to the owner as an ask.
 3. **Check the diff against `memory/review/`** (the team's standards, lessons and classes of defect fixed before) and
    record one line per item that applies: pass, not applicable with why, or fixed.
-4. **One review round is one push.** Fix or refute every finding, ask "what does this fix break?" of the fix alone,
-   then commit once and push. A finding that breaks the central rule re-runs its path table first.
+4. **One review round is one push.** Before fixing a finding, ask whether it is one symptom of a shared cause: search
+   the other callers of what it flags, and fix it once where they all route through, not only on the flagged line.
+   Fix or refute every finding, ask "what does this fix break?" of the fix alone, then commit once and push. A finding
+   that breaks the central rule re-runs its path table first.
 5. **Open the review**: `slot.py . code-host open-review <branch> <file>`. Its description is true of the commit it
    opens on and stays true: after a push that changes what it says, rewrite it (`slot.py . code-host describe <review>
    <file>`), never append a correction.
@@ -126,7 +148,8 @@ On a bug, the first slice reproduces it before anything is fixed, following `/tr
    evidence before it is offered for release.
 6. **Moving the card to review means putting the evidence on the card**: one comment from the mode's proof template,
    its four headings in order, posted on a yes. A QA verdict is not a handover: the person who checks needs the
-   accounts, the numbered steps and the exact expected results.
+   accounts, the numbered steps and the exact expected results. Optional packaging (an archive, an extra bundle of
+   re-checks) never delays a handover that is verified and usable.
 7. A staging pass is parked for review, not done. The card is done when the record shows four things, each written
    only when it happened: the developer review and the owner review (on a person's statement, never your judgement),
    the merge and the release (read back and checked).
@@ -180,8 +203,11 @@ first write a row for every message since the last one. The count that matters i
    (core `retro` skill).
 3. **Retrospective**, scoped to the card: a gate that did not earn its cost, a template field nobody filled, a cause
    that never discriminates. What it finds edits this file or the template now.
-4. Write the one line: what would have made this card need no improvable interaction.
-5. **System facts go to the runbooks.** List what this card learned about a system, as opposed to about the card: a
+4. **A discrepancy class goes back to its source.** Each class of discrepancy the premise check found (the shape that
+   let the card be written wrong, not the card's facts) becomes one rule in the team's house style for work items,
+   which `/trampo-planning:write-acceptance-criteria` reads before every draft, so authors stop producing it.
+5. Write the one line: what would have made this card need no improvable interaction.
+6. **System facts go to the runbooks.** List what this card learned about a system, as opposed to about the card: a
    moved screen, a renamed table, a sign-in step. Write each system's facts into `sessions/<item>/runbooks/<system>.md`
    now, in this session, one fact a line, the file named as the system's runbook under `runbooks/systems/`. A fact seen
    on the test environment is written as `(observed)`; one read from code or told by someone and not seen is marked
@@ -194,6 +220,6 @@ first write a row for every message since the last one. The count that matters i
    `runbooks/` folder (the runbooks part is not installed), keep the facts under the close-out and write
    `runbook: left in <where>`; nothing fails. A done close warns when the line is missing, and is refused only when the
    line names a runbook that is not a file.
-6. Tag the touches and close through the `session` skill, at true close and not at parked-for-review. Waiting on
+7. Tag the touches and close through the `session` skill, at true close and not at parked-for-review. Waiting on
    someone else's move is a park, with what it waits on.
-7. Commit and share before starting the next card.
+8. Commit and share before starting the next card.

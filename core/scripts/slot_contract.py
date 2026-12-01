@@ -7,8 +7,9 @@ Without --write only the reading verbs are called. With --write it also creates 
 notice and one review request, each titled "contract check", and keeps two versions of one file under the subject
 contract-check: point it at a test project and a test store, never at the team's live ones. --foreign names an
 item that exists in another test project: every tracker verb that takes an id must refuse it, reads included, and
---write needs it. Every program an adapter starts is watched for a credential in its arguments. The product's mock
-adapter passes the same checks in the product's tests, so an adapter that passes here can stand where the mock stood.
+--write needs it. An optional verb the team left out (exit 3) is a note, never a failure. Every program an adapter
+starts is watched for a credential in its arguments. The product's mock adapter passes the same checks in the
+product's tests, so an adapter that passes here can stand where the mock stood.
 
 Exit: 0 every check passed, 1 at least one failed (one line each), 2 the call itself is wrong.
 """
@@ -22,7 +23,7 @@ import time
 from pathlib import Path
 
 from doctor import SECRET_PATTERNS
-from slot import SLOTS
+from slot import NOT_FILLED, OPTIONAL, SLOTS, deploy_row
 
 ITEM = ('id', 'state', 'assignee', 'title', 'needs')
 CLAIMED = (*ITEM, 'iteration', 'blocked')
@@ -54,7 +55,7 @@ def credentials_in_arguments(root):
 
 class Check:
     def __init__(self, ws, slot, foreign=None):
-        self.ws, self.slot, self.foreign, self.problems = Path(ws), slot, foreign, []
+        self.ws, self.slot, self.foreign, self.problems, self.notes = Path(ws), slot, foreign, [], []
 
     def run(self, *args):
         """Run one verb as the runner would, watching what it starts; None, with the problem said, when it could not be run."""
@@ -88,6 +89,9 @@ class Check:
         said = f"{self.slot} {' '.join(args)}"
         r = self.run(*args)
         if r is None:
+            return []
+        if r.returncode == NOT_FILLED and (self.slot, args[0]) in OPTIONAL:
+            self.notes.append(f'{said}: not filled in, which the contract allows, so {OPTIONAL[(self.slot, args[0])]}')
             return []
         if r.returncode != status:
             self.problems.append(f'{said}: exit {r.returncode}, the contract says {status}: {r.stderr.strip()[:120]}')
@@ -193,6 +197,9 @@ def ask(c, write):
 
 def code_host(c, write):
     c.call('list', fields=REVIEW)
+    for row in c.call('deploys', 'contract-check'):
+        why = deploy_row(row, time.time())[1]
+        c.expect(not why, f'deploys prints a row the release monitor cannot use: {why}')
     if not write:
         return
     made = c.call('open-review', 'contract-check', c.draft('contract check\n\nOpened by the contract check. Safe to close.\n'), fields=('review',), one=True)
@@ -240,8 +247,8 @@ def evidence(c, write):
 CHECKS = {'tracker': tracker, 'ask': ask, 'code-host': code_host, 'monitoring': monitoring, 'evidence': evidence}
 
 
-def check(ws, slots=SLOTS, write=False, foreign=None):
-    """Every way the workspace's adapters fall short of the contract, one line each."""
+def check(ws, slots=SLOTS, write=False, foreign=None, notes=None):
+    """Every way the workspace's adapters fall short of the contract, one line each. `notes` gets each optional verb left out."""
     problems = []
     for slot in slots:
         c = Check(ws, slot, foreign)
@@ -251,6 +258,8 @@ def check(ws, slots=SLOTS, write=False, foreign=None):
         c.call('no-such-verb', status=3)
         CHECKS[slot](c, write)
         problems += c.problems
+        if notes is not None:
+            notes += c.notes
     return problems
 
 
@@ -268,9 +277,12 @@ def main(argv=None):
     if len(rest) != 1 or any(s not in SLOTS for s in slots) or foreign == '':
         print(__doc__, file=sys.stderr)
         return 2
-    problems = check(rest[0], slots or SLOTS, write, foreign)
+    notes = []
+    problems = check(rest[0], slots or SLOTS, write, foreign, notes)
     print('\n'.join(problems) if problems else f"the {', '.join(slots or SLOTS)} adapters meet the contract"
           + ('' if write else ' (reading verbs only; --write and --foreign check the rest)'))
+    for n in notes:
+        print(f'note: {n}')
     return 1 if problems else 0
 
 

@@ -292,8 +292,43 @@ class HardenedSeeds(unittest.TestCase):
             self.assertIn(words, text)
 
     def test_no_dash_in_the_seeded_text(self):
-        for rel in ('core/seeds/AGENTS.md', 'core/seeds/memory/shared/approval-gates.md', 'core/protocols/slots.md'):
+        for rel in ('core/seeds/AGENTS.md', 'core/seeds/memory/shared/approval-gates.md', 'core/protocols/slots.md',
+                    'modules/mode-card/seeds/modes/card.md', 'modules/planning/house-style.md',
+                    'modules/planning/skills/write-acceptance-criteria/SKILL.md'):
             self.assertEqual([c for c in self.text(rel) if c in '\u2013\u2014'], [], rel)
+
+
+class CardBuildRules(unittest.TestCase):
+    CARD = 'modules/mode-card/seeds/modes/card.md'
+    RULES = {'Before you start': ['A spike is a build run', 'passes the same gates'],
+             '1. Intake gate': ['Plan check:', 'briefed to break the plan', 'say once which of its clauses are stale and follow the file'],
+             '2. Slice loop': ['recorded only once the main thread has run that test again',
+                               'how the repository already handles what the slice changes', '`memory/review/standards.md`',
+                               'never prescribes what either forbids', "the card's own figures", 'a mutation of the rounding direction',
+                               'outside system', 'explicit fallback', 'without waiting',
+                               'no note, plan or runbook is added to the product repository'],
+             '3. Full check': ['symptom of a shared cause', 'where they all route through'],
+             '4. Staging and release': ['Optional packaging', 'never delays'],
+             '7. Close-out': ['class of discrepancy the premise check found', 'house style for work items']}
+
+    def section(self, rel, heading):
+        found = re.search(rf'(?ms)^## {re.escape(heading)}[^\n]*$(.*?)(?=^## |\Z)', (ROOT / rel).read_text())
+        self.assertIsNotNone(found, f'{rel}: no section {heading}')
+        return ' '.join(found.group(1).split())
+
+    def test_each_build_rule_is_said_once_in_the_card_mode_at_the_step_it_applies_to(self):
+        whole = ' '.join((ROOT / self.CARD).read_text().split())
+        for head, phrases in self.RULES.items():
+            text = self.section(self.CARD, head)
+            for words in phrases:
+                self.assertIn(words, text, f'{head}: {words}')
+                self.assertEqual(whole.count(words), 1, f'said in more than one place: {words}')
+
+    def test_a_discrepancy_class_becomes_a_house_style_rule_that_every_criteria_draft_keeps(self):
+        style = self.section('modules/planning/house-style.md', 'Acceptance criteria')
+        self.assertIn("class of mistake found in the team's own items", style)
+        skill = ' '.join((ROOT / 'modules/planning/skills/write-acceptance-criteria/SKILL.md').read_text().split())
+        self.assertIn("the rules the team added from its own items' mistakes, which every draft keeps, LEAN or FULL", skill)
 
 
 
