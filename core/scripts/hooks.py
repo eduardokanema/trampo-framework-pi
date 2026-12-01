@@ -20,8 +20,9 @@ import common
 import shellread
 from untrusted import shown
 
-FILE_TOOLS = {'Write': 'file_path', 'Edit': 'file_path', 'MultiEdit': 'file_path', 'NotebookEdit': 'notebook_path'}
-SHELL_TOOL = re.compile(r'^(Bash|mcp__.*__ctx_(execute|execute_file|batch_execute))$')
+FILE_TOOLS = {'Write': 'file_path', 'Edit': 'file_path', 'MultiEdit': 'file_path', 'NotebookEdit': 'notebook_path',
+              'write': 'path', 'edit': 'path'}
+SHELL_TOOL = re.compile(r'^(Bash|bash|ctx_(execute|execute_file|batch|batch_execute)|mcp__.*__ctx_(execute|execute_file|batch_execute))$')
 DECLARES = re.compile(r'(?<!\w)TRAMPO_USER\s*=')
 DECLARED_FILES = ['trampo/user', 'trampo/areas', 'trampo/bound']
 GIT_CONFIG_FILES = [r'\.git/config', r'\.gitconfig', r'\.config/git/config']
@@ -29,7 +30,7 @@ ASK_FILE = re.compile(r'state/ask/([\w.-]+)')
 AGENT_STATE = r'(?:state/agent-[\w.-]+|\.trampo/agents/[\w.-]+|sessions/agents/[\w.-]+)'
 LEDGER_FILE = r'''telemetry/events/[^\s;&|<>"']*\.jsonl'''
 PROPOSAL = re.compile(r'proposals/([\w.-]+)\.md')
-SETS_HOME = re.compile(r'(?<!\w)(?:home|claude_config_dir)\b[\]\s]*=(?!=)')
+SETS_HOME = re.compile(r'(?<!\w)(?:home|claude_config_dir|pi_coding_agent_dir)\b[\]\s]*=(?!=)')
 STUB_NAME = re.compile(r'pre-push|prepare-commit-msg', re.I)
 STUB_TEXT = r'hooks/(?:pre-push|prepare-commit-msg)'
 PATH_WORD = re.compile(r'''[^\s;&|<>"'=()]+''')
@@ -39,11 +40,17 @@ DESCRIBES = re.compile(r'[A-Za-z]+-\d+|[A-Za-z]{5,}')
 RELATIVE_JSONL = re.compile(r'''[^\s;&|<>"'=()]+\.jsonl''', re.I)
 
 
+def file_tool_path(tool, given):
+    key = FILE_TOOLS.get(tool, '')
+    return given.get(key) or (given.get('file_path') if key == 'path' else None)
+
+
 def shell_text(tool, given):
     """The text a shell-capable tool was handed, or None for any other tool."""
     if not SHELL_TOOL.match(tool):
         return None
-    batch = [str(c.get('command', '')) for c in given.get('commands') or [] if isinstance(c, dict)]
+    batch = [str(c.get('command', '') if isinstance(c, dict) else c) for c in given.get('commands') or []
+             if isinstance(c, (dict, str))]
     return '\n'.join([str(given.get('command') or ''), str(given.get('code') or ''), *batch]).strip()
 
 
@@ -121,18 +128,23 @@ def records_why(ws, cmd, path):
 def transcripts_why(cmd, path, cwd):
     """The runtime's transcripts are where a typed yes is read from. Only `.jsonl` files are refused: the runtime
     keeps other files of its own in the same folders, and sessions write those."""
-    top = approval.transcripts_dir()
+    tops = approval.transcripts_dirs()
     said = 'the runtime writes its own transcripts, and a person\'s yes is read from them: a session never writes one'
     # case is ignored throughout: a file system that ignores it opens the same file under another spelling
-    real = os.path.realpath(top).lower() + os.sep
+    reals = tuple(os.path.realpath(t).lower() + os.sep for t in tops)
 
     def within(p):
-        return os.path.realpath(p).lower().startswith(real)
+        resolved = os.path.realpath(p).lower()
+        return any(resolved.startswith(r) for r in reals)
     if path and str(path).lower().endswith('.jsonl') and within(path):
         return said
     if not cmd:
         return None
-    names = [re.escape(t) + TRANSCRIPT_FILE for t in {str(top), os.path.realpath(top)}] + [r'\.claude/projects' + TRANSCRIPT_FILE]
+    roots = {s for t in tops for s in (str(t), os.path.realpath(t))}
+    names = [re.escape(t) + TRANSCRIPT_FILE for t in roots] + [
+        r'\.claude/projects' + TRANSCRIPT_FILE,
+        r'\.pi/agent/sessions' + TRANSCRIPT_FILE,
+    ]
     names += [re.escape(t) for t in RELATIVE_JSONL.findall(cmd) if within(os.path.join(cwd, os.path.expanduser(t)))]
     return said if shellread.shell_write(cmd, [f'(?i:{n})' for n in names], raw=True) else None
 
@@ -193,7 +205,7 @@ def control_patterns(ws):
 
 
 # the machine's file system does not tell Skills from skills, so no pattern here does either
-SKILL_PATH = re.compile(r'(?i)(?<![\w.-])\.claude/skills/[^\s;&|<>"\']*')
+SKILL_PATH = re.compile(r'(?i)(?<![\w.-])\.(?:claude|pi|agents)/skills/[^\s;&|<>"\']*')
 
 
 def written_controls(ws, cmd):
@@ -562,7 +574,7 @@ def guard_why(ws, data, cmd, path):
 def gate_why(data):
     """Why this tool call must not run yet, or None."""
     tool, given = str(data.get('tool_name') or ''), data.get('tool_input') or {}
-    cmd, path = shell_text(tool, given), given.get(FILE_TOOLS.get(tool, ''))
+    cmd, path = shell_text(tool, given), file_tool_path(tool, given)
     if not cmd and not path:
         return None
     why = declared_why(cmd, path)
@@ -585,13 +597,13 @@ def gate_why(data):
     except Exception as e:  # the guard only advises; a failure in it must never skip the gate checks below
         common.hook_log(ws, {'hook': 'worker-guard', 'error': type(e).__name__, 'tool': tool})
         flagged = None
-    guard = hook_mode(ws, 'worker-guard', 'log') if flagged else 'off'
+    guard = hook_mode(ws, 'worker-guard', 'log', cfg=cfg) if flagged else 'off'
     if guard == 'block':
         return flagged
     if guard == 'log':
         common.hook_log(ws, {'hook': 'worker-guard', 'would_block': True, 'tool': tool, 'session': data.get('session_id'),
                              'why': flagged[:200]})
-    mode = hook_mode(ws, 'gate')
+    mode = hook_mode(ws, 'gate', cfg=cfg)
     if mode == 'off':
         return None
     if away:
@@ -615,31 +627,53 @@ def gate_why(data):
     return why or None
 
 
-WRITERS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+WRITERS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write')
 # hooks append these between turns, so a session cannot settle them before it stops
 HOOK_APPENDED = re.compile(r'^telemetry/events/[^/]+\.jsonl$')
 SYNC_SCRIPT = Path(__file__).resolve().parent / 'sync.py'
+
+
+def _tool_calls_in_line(line):
+    """Yield (tool_name, args_dict) for both Claude tool_use blocks and Pi v3 toolCall blocks."""
+    if '"tool_use"' not in line and '"toolCall"' not in line:
+        return ()
+    try:
+        content = (json.loads(line).get('message') or {}).get('content')
+    except (ValueError, AttributeError):
+        return ()
+    if not isinstance(content, list):
+        return ()
+    out = []
+    for b in content:
+        if not isinstance(b, dict):
+            continue
+        if b.get('type') == 'tool_use':
+            out.append((str(b.get('name') or ''), b.get('input') or {}))
+        elif b.get('type') == 'toolCall':
+            out.append((str(b.get('name') or ''), b.get('arguments') or {}))
+    return out
+
+
+def _workspace_rel(path, ws, prefix):
+    if not isinstance(path, str):
+        return None
+    abs_path = path if os.path.isabs(path) else os.path.abspath(os.path.join(ws, path))
+    for candidate in dict.fromkeys((abs_path, os.path.realpath(abs_path))):
+        if candidate.startswith(prefix):
+            return candidate[len(prefix):]
+    return None
 
 
 def own_paths(transcript, ws):
     """Workspace paths this session wrote with a file tool, read from its own transcript. Never another session's."""
     prefix, seen = str(ws).rstrip('/') + '/', []
     for line in transcript.split('\n'):
-        if '"tool_use"' not in line:
-            continue
-        try:
-            content = (json.loads(line).get('message') or {}).get('content')
-        except (ValueError, AttributeError):
-            continue
-        for b in content if isinstance(content, list) else []:
-            if not isinstance(b, dict) or b.get('type') != 'tool_use' or b.get('name') not in WRITERS:
+        for name, given in _tool_calls_in_line(line):
+            if name not in WRITERS or not isinstance(given, dict):
                 continue
-            given = b.get('input') or {}
-            path = given.get('file_path') or given.get('notebook_path')
-            if isinstance(path, str) and path.startswith(prefix):
-                rel = path[len(prefix):]
-                if not HOOK_APPENDED.match(rel) and rel not in seen:
-                    seen.append(rel)
+            rel = _workspace_rel(file_tool_path(name, given), ws, prefix)
+            if rel and not HOOK_APPENDED.match(rel) and rel not in seen:
+                seen.append(rel)
     return seen
 
 
@@ -684,16 +718,8 @@ def scripted(ws, transcript, session):
     files one of its own shell commands wrote onto. A file a command only read is another session's."""
     out = {f'telemetry/events/{sid}.jsonl': "this session's ledger" for sid in filed(ws, session)
            if ledger_news(ws, f'telemetry/events/{sid}.jsonl')}
-    cmds = []
-    for line in transcript.split('\n'):
-        if '"tool_use"' not in line:
-            continue
-        try:
-            content = (json.loads(line).get('message') or {}).get('content')
-        except (ValueError, AttributeError):
-            continue
-        cmds += [shell_text(str(b.get('name')), b.get('input') or {}) for b in content if isinstance(b, dict)
-                 and b.get('type') == 'tool_use'] if isinstance(content, list) else []
+    cmds = [shell_text(name, given) for line in transcript.split('\n') for name, given in _tool_calls_in_line(line)
+            if isinstance(given, dict)]
     cmds = [c for c in cmds if c]
     if cmds:
         ok, ahead = common.git(ws, 'diff', '--name-only', '-z', f'origin/{common.branch_of(ws)}...HEAD')
@@ -755,9 +781,9 @@ which sends them through a clean worktree and moves the branch to origin's. Neve
 checkout. If a file is left out on purpose (a draft, a large file, something sensitive), say so in your reply and stop again."""}
 
 
-def hook_mode(ws, name, default='block'):
+def hook_mode(ws, name, default='block', cfg=None):
     """block, log or off for one check, from `hooks:` in the team's copy of workspace.yaml."""
-    cfg = approval.approved_config(ws)
+    cfg = approval.approved_config(ws) if cfg is None else cfg
     value = (cfg.get('hooks') or {}).get(name) if isinstance(cfg.get('hooks'), dict) else None
     return value if value in ('block', 'log', 'off') else default
 
@@ -767,14 +793,24 @@ def detach(argv, log):
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, start_new_session=True)
 
 
+def _git_main_dir(ws):
+    dot = Path(ws) / '.git'
+    if dot.is_dir() and not dot.is_symlink():
+        return os.path.realpath(dot)
+    ok, common_dir = common.git(ws, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if not ok or common.git(ws, 'rev-parse', '--path-format=absolute', '--git-dir')[1] != common_dir:
+        return None
+    return common_dir
+
+
 def start(data):
     """SessionStart, storage: git: say what the last sync set aside, keep git's own hooks installed, and bring the
     checkout level with origin in the background so the session never waits on a fetch."""
     ws = common.find_workspace(data.get('cwd') or os.getcwd())
     if not ws or common.storage_of(ws) != 'git':
         return None
-    ok, common_dir = common.git(ws, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    if not ok or common.git(ws, 'rev-parse', '--path-format=absolute', '--git-dir')[1] != common_dir:
+    common_dir = _git_main_dir(ws)
+    if not common_dir:
         return None
     said = []
     try:
@@ -964,8 +1000,12 @@ def last_text(data):
             e = json.loads(line)
         except ValueError:
             continue
-        content = (e.get('message') or {}).get('content') if isinstance(e, dict) and e.get('type') == 'assistant' else None
-        if not isinstance(content, list) or any(isinstance(b, dict) and b.get('type') == 'tool_use' for b in content):
+        if not isinstance(e, dict):
+            continue
+        msg = e.get('message') if isinstance(e.get('message'), dict) else {}
+        is_assistant = e.get('type') == 'assistant' or (e.get('type') == 'message' and msg.get('role') == 'assistant')
+        content = msg.get('content') if is_assistant else None
+        if not isinstance(content, list) or any(isinstance(b, dict) and b.get('type') in ('tool_use', 'toolCall') for b in content):
             continue
         text = ''.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
         if text.strip():
@@ -1063,20 +1103,37 @@ HOOKS = {'gate': lambda data: (lambda why: {'refuse': why} if why else None)(gat
 
 def main(argv=None):
     """Exit status for the hook runner: 2 with the reason on stderr refuses a tool call; a Stop hook blocks by a
-    decision on stdout; anything else lets the session carry on."""
+    decision on stdout; anything else lets the session carry on. Supports combined invocations (--with-index,
+    --with-needs-you) so SessionStart and Stop spawn one Python process instead of two."""
     argv = sys.argv[1:] if argv is None else argv
     try:
         if argv[0] == 'touch-resolve':
             return resolve_touch(*argv[1:8])
-        found = HOOKS[argv[0]](json.loads(sys.stdin.read())) or {}
+        payload = json.loads(sys.stdin.read())
+        steps = [argv[0]]
+        if '--with-index' in argv[1:]:
+            steps = ['index', *steps]
+        if '--with-needs-you' in argv[1:]:
+            steps = ['needs-you', *steps]
+        say_parts, block_reason, refuse_reason = [], None, None
+        for step in steps:
+            res = HOOKS[step](payload) or {}
+            if res.get('say'):
+                say_parts.append(res['say'])
+            if res.get('refuse'):
+                refuse_reason = res['refuse']
+                break
+            if res.get('block'):
+                block_reason = res['block']
+                break
     except Exception:  # a hook that cannot tell must not stop the work; the boundary check is the one that fails closed
         return None
-    if found.get('say'):
-        print(found['say'])
-    if found.get('block'):
-        print(json.dumps({'decision': 'block', 'reason': found['block']}))
-    if found.get('refuse'):
-        print(found['refuse'], file=sys.stderr)
+    if say_parts:
+        print('\n\n'.join(say_parts))
+    if block_reason:
+        print(json.dumps({'decision': 'block', 'reason': block_reason}))
+    if refuse_reason:
+        print(refuse_reason, file=sys.stderr)
         return 2
     return None
 

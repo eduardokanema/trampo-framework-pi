@@ -111,7 +111,7 @@ def shell_write(cmd, names, raw=False):
 
 # ponytail: no parse ends the list of spellings (an alias, a pipe into a shell, another language's exec), so a line
 # that names push and one of these words reads as a push that skips git's hooks, whatever it pushes
-BYPASS_WORD = re.compile(r'--no-veri|hookspath|git_config|alias\.|claude_config_dir|(?<!\w)(?:home|xdg_config_home|git_dir|git_exec_path)=')
+BYPASS_WORD = re.compile(r'--no-veri|hookspath|git_config|alias\.|claude_config_dir|pi_coding_agent_dir|(?<!\w)(?:home|xdg_config_home|git_dir|git_exec_path)=')
 PUSH = re.compile(r'(?<![\w-])(?:git-)?push(?![\w-])')
 RUNS_TEXT = re.compile(r'\$\(|`|<\(|>\(')
 WRITES_FILE = re.compile(r'(?<![<>&\d])>{1,2}\s*(?!/dev/null|&)[^\s>&]')

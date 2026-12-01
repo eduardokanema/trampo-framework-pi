@@ -4,6 +4,16 @@ What changes for a team using Trampo, newest first. The format follows Keep a Ch
 change are in `docs/decisions.md`. An entry marked (gap filler) or (new) is this product's own and not the practice it
 was built from. Unless an entry says more, upgrading means setting `core_version` in `workspace.yaml` to the new version.
 
+## [Unreleased]
+
+### Added
+
+- Pi runtime support (new): `package.json` and `pi/extensions/trampo.ts` wire the core hooks (`index`, `start`, `touch`, `gate`, `needs-you`, `sync-gate`) and all shipped skills into Pi, rewrite `/trampo-<part>:<skill>` inputs to `/skill:<skill>`, and resolve `${CLAUDE_PLUGIN_ROOT}` per part when reading skill files. `approval.py`, `hooks.py`, `prepush.py`, `setup.py`, `event.py` and `session_summary.py` read Pi session ids, `--<path>--/<timestamp>_<sid>.jsonl` transcripts, lowercase tool schemas (`bash`, `write`, `edit`, `ctx_execute`, `ctx_batch`) and `.pi/` and `.agents/` control paths alongside Claude Code's.
+
+### Changed
+
+- Faster hook, commit and ledger paths: `session_events` reads `telemetry/events/<sid>.jsonl` directly on git instead of scanning every session file; `approved_text` reads `origin/<branch>:<path>` in one git call when present; `hooks.py` reuses the parsed config across checks, checks `.git` directly before spawning `git rev-parse`, and accepts `--with-index` and `--with-needs-you` to run paired hooks in one Python process; `prepare-commit-msg` skips replay and stripspace git calls outside an active session; `run.py confirm` scans the ledger once instead of once per end event.
+
 ## [0.6.2] - 2026-12-01
 
 ### Added

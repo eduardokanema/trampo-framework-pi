@@ -585,7 +585,7 @@ def main(argv=None):
     for s in (e, o, c):
         s.add_argument('--note')
     for s in (o, c):
-        s.add_argument('--session', default=os.environ.get(SESSION_VAR) or None,
+        s.add_argument('--session', default=common.runtime_session_id() or None,
                        help='the assistant session id; the prompt hook files under the ledger named for it')
     for s in (e, c):
         s.add_argument('--cause', choices=CAUSES)

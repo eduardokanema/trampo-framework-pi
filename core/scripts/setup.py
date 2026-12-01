@@ -95,6 +95,9 @@ def lacking(names):
 
 
 def install_line(missing):
+    if os.environ.get('PI_CODING_AGENT') or os.environ.get('PI_SESSION_ID'):
+        return ('Install the full Trampo Pi package (`pi install git:github.com/trampo-framework/trampo`) so '
+                + ', '.join(missing) + ' are present, run `/reload` and run setup again')
     return 'Install ' + ' and '.join(f'`claude plugin install {p}@trampo`' for p in missing) + ', start a new session and run setup again'
 
 
@@ -399,7 +402,7 @@ def build(ws, a, sitting):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    sitting = os.environ.get(event.SESSION_VAR) or ''
+    sitting = os.environ.get(event.SESSION_VAR) or common.runtime_session_id()
     if '--session' in argv[:-1]:
         at = argv.index('--session')
         sitting = argv[at + 1]

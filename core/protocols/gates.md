@@ -9,8 +9,9 @@ does not stop. The code is `scripts/hooks.py` (the gate hook), `scripts/approval
 - **The team's gated commands.** `gated_commands:` in `workspace.yaml` maps a plain name to a pattern over the words
   of a shell command (`send to a client: slot\.py \S+ ask notify`). A matching command waits for a yes.
 - **Control files.** `workspace.yaml`, `constitution.md`, `memory/shared/grants.md`,
-  `memory/shared/approval-gates.md`, `.claude/settings.json`, and everything under `slots/`, `agents/`,
-  `.claude/hooks/`, `.claude/agents/` and `.claude/skills/`. They decide what the assistant may do. `modes/` is not on
+  `memory/shared/approval-gates.md`, `.claude/settings.json`, `.pi/settings.json`, and everything under `slots/`,
+  `agents/`, `.claude/hooks/`, `.claude/agents/`, `.claude/skills/`, `.pi/extensions/`, `.pi/hooks/`, `.pi/agents/`,
+  `.pi/skills/` and `.agents/skills/`. They decide what the assistant may do. `modes/` is not on
   the list: working instructions are edited directly.
 - **Outside the workspace, when the team turns it on.** With `outside: ask-first`, a file tool's write outside the
   workspace, the temp folder and the working areas a person declared (`areas` in the machine's config folder) waits

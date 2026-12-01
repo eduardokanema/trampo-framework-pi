@@ -581,8 +581,9 @@ def dispatch(run, item, brief, worktree):
 def confirm(run, item):
     """What the close-out checklist still lacks for this item, read from its own records and never re-run."""
     lacks, row = [], run.ledger().get(item, {})
-    ends = [e for e in common.load_events(run.ws)[0] if e.get('ev') == 'end' and e.get('outcome') == 'done'
-            and any(s.get('sid') == e.get('sid') and s.get('subject') == item for s in common.load_events(run.ws)[0] if s.get('ev') == 'start')]
+    events = common.load_events(run.ws)[0]
+    started_sids = {s.get('sid') for s in events if s.get('ev') == 'start' and s.get('subject') == item}
+    ends = [e for e in events if e.get('ev') == 'end' and e.get('outcome') == 'done' and e.get('sid') in started_sids]
     if not ends:
         lacks.append('no session on this item has ended done with how the goal was checked (event.py close --outcome done --goal-met)')
     import event

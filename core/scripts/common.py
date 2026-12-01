@@ -14,17 +14,30 @@ from untrusted import SID_RE, clean
 
 HERE = Path(__file__).resolve().parent
 TS = '%Y-%m-%dT%H:%M:%SZ'
+SESSION_VARS = ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'TRAMPO_SESSION_ID')
 IDENTITY_HINT = ('nobody is declared on this machine: on storage: git a person sets `git config user.name`; on storage: '
                  'files a person puts their name on the first line of ~/.config/trampo/user. Never the assistant')
+_YAML_CACHE = {}
+
+
+def runtime_session_id():
+    return next((os.environ[v] for v in SESSION_VARS if os.environ.get(v)), '')
 
 
 def core_version():
     return json.loads((HERE.parent / '.claude-plugin' / 'plugin.json').read_text())['version']
 
 
+def _copy_yaml(obj):
+    return {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in obj.items()}
+
+
 def parse_yaml(text):
     """The subset workspace.yaml uses: scalars, one level of nested maps, lists of scalars, and a list of scalars under
     a key of a nested map."""
+    cached = _YAML_CACHE.get(text)
+    if cached is not None:
+        return _copy_yaml(cached)
     out, key, sub = {}, None, None
     for raw in text.splitlines():
         line = raw.split(' #', 1)[0].rstrip()
@@ -49,6 +62,9 @@ def parse_yaml(text):
             k, _, v = line.strip().partition(':')
             sub = k.strip()
             out[key][sub] = scalar(v.strip())
+    if len(_YAML_CACHE) >= 128:
+        _YAML_CACHE.clear()
+    _YAML_CACHE[text] = _copy_yaml(out)
     return out
 
 
@@ -224,10 +240,10 @@ def ledger_files(ws):
             if not path_problem(ws, f'telemetry/events/{f.name}')]
 
 
-def load_events(ws):
+def load_events(ws, files=None):
     """(events in time order, unreadable lines). A line a sync client copied twice counts once, by its event_id."""
     events, bad, seen = [], [], set()
-    for f in ledger_files(ws):
+    for f in (ledger_files(ws) if files is None else files):
         for n, line in enumerate(f.read_bytes().decode('utf-8', 'replace').splitlines(), 1):
             if not line.strip():
                 continue
@@ -247,7 +263,14 @@ def load_events(ws):
 
 
 def session_events(ws, sid):
-    return [e for e in load_events(ws)[0] if e.get('sid') == sid]
+    if not sid:
+        return []
+    direct = Path(ws) / 'telemetry' / 'events' / f'{sid}.jsonl'
+    if storage_of(ws) != 'files':
+        files = [direct] if direct.is_file() and not path_problem(ws, f'telemetry/events/{sid}.jsonl') else []
+    else:
+        files = [f for f in ledger_files(ws) if str(sid) in f.stem]
+    return [e for e in load_events(ws, files)[0] if e.get('sid') == sid]
 
 
 def append(ws, sid, event, ts=None):

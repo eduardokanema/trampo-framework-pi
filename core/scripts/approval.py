@@ -34,10 +34,12 @@ REPLIES = ('answer', 'note', 'objection')
 
 # The paths that decide what the assistant may do. modes/ is left out: working instructions are edited directly.
 # A directory counts whole, but only as a path component: hooks-old is not hooks.
-CONTROL_FILES = ('workspace.yaml', 'constitution.md', 'memory/shared/grants.md', 'memory/shared/approval-gates.md', '.claude/settings.json')
-CONTROL_DIRS = ('slots', 'agents', '.claude/hooks', '.claude/agents')
+CONTROL_FILES = ('workspace.yaml', 'constitution.md', 'memory/shared/grants.md', 'memory/shared/approval-gates.md',
+                 '.claude/settings.json', '.pi/settings.json')
+CONTROL_DIRS = ('slots', 'agents', '.claude/hooks', '.claude/agents', '.pi/extensions', '.pi/hooks', '.pi/agents')
 # each skill is approved under skills/<name>, never the bare name: a skill called notes is not opened by a yes about notes
 SKILLS = '.claude/skills'
+SKILL_DIRS = ('.claude/skills', '.pi/skills', '.agents/skills')
 SKILL_NAME = re.compile(r'[a-z0-9][a-z0-9-]{2,}')
 GRANTS = 'memory/shared/grants.md'
 
@@ -52,9 +54,10 @@ def control_label(rel):
     for d in CONTROL_DIRS:
         if rel.startswith(d.casefold() + '/'):
             return d + '/'
-    if rel.startswith(SKILLS + '/'):
-        first = rel[len(SKILLS) + 1:].split('/')[0]
-        return 'skills/' + (first[:-3] if first.endswith('.md') else first)
+    for skills_dir in SKILL_DIRS:
+        if rel.startswith(skills_dir + '/'):
+            first = rel[len(skills_dir) + 1:].split('/')[0]
+            return 'skills/' + (first[:-3] if first.endswith('.md') else first)
     return None
 
 
@@ -85,9 +88,13 @@ def sha(text):
 def approved_text(ws, rel):
     """A control file as the team last agreed it: origin's copy on storage: git once there is one, else the file
     on disk. An unshared edit in this copy counts for nothing."""
-    if storage_of(ws) == 'git' and git(ws, 'rev-parse', '--verify', '-q', f'origin/{branch_of(ws)}')[0]:
-        ok, out = git(ws, 'show', f'origin/{branch_of(ws)}:{rel}')
-        return out + '\n' if ok else ''
+    if storage_of(ws) == 'git':
+        branch = branch_of(ws)
+        ok, out = git(ws, 'show', f'origin/{branch}:{rel}')
+        if ok:
+            return out + '\n'
+        if git(ws, 'rev-parse', '--verify', '-q', f'origin/{branch}')[0]:
+            return ''
     f = Path(ws) / rel
     return f.read_text(encoding='utf-8') if f.is_file() else ''
 
@@ -97,8 +104,8 @@ def approved_config(ws):
 
 
 def names(text, key):
-    # a folder's key ends in its slash and is met by any path under it; agents/ is not met by .claude/agents/
-    before = r'(?<![\w-])' + (r'(?<!\.claude/)' if key.endswith('/') and not key.startswith('.') else '')
+    # a folder's key ends in its slash and is met by any path under it; agents/ is not met by .claude/agents/ or .pi/agents/
+    before = r'(?<![\w-])' + (r'(?<!\.claude/)(?<!\.pi/)(?<!\.agents/)' if key.endswith('/') and not key.startswith('.') else '')
     return bool(key) and bool(re.search(rf'{before}{re.escape(key)}' + ('' if key.endswith('/') else r'(?![\w-])'), text, re.I))
 
 
@@ -171,20 +178,34 @@ def verdict(text, key, also=(), action=()):
 
 def typed(transcript):
     """What a person typed in this session, as [{text, at}]. Only a line the session itself marks as a person's:
-    a message from another agent, a notification or the assistant's own words never count."""
-    out = []
+    a message from another agent, a notification or the assistant's own words never count. Supports both Claude Code
+    transcripts (type=user, origin.kind=human) and Pi v3 session transcripts (header type=session + entry type=message,
+    message.role=user)."""
+    out, session_id = [], None
     for line in transcript.split('\n'):
-        if '"user"' not in line:
+        if '"session"' not in line and '"user"' not in line:
             continue
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(e, dict) or e.get('type') != 'user' or (e.get('origin') or {}).get('kind') != 'human':
+        if not isinstance(e, dict):
             continue
-        c = (e.get('message') or {}).get('content')
-        text = c if isinstance(c, str) else ' '.join(b.get('text', '') for b in c or [] if isinstance(b, dict) and b.get('type') == 'text')
-        out.append({'text': text, 'at': when({'at': e.get('timestamp')}), 'stamp': e.get('timestamp'), 'sitting': e.get('sessionId')})
+        if e.get('type') == 'session' and isinstance(e.get('id'), str):
+            session_id = e['id']
+            continue
+        if e.get('type') == 'user' and (e.get('origin') or {}).get('kind') == 'human':
+            c = (e.get('message') or {}).get('content')
+            text = c if isinstance(c, str) else ' '.join(b.get('text', '') for b in c or [] if isinstance(b, dict) and b.get('type') == 'text')
+            out.append({'text': text, 'at': when({'at': e.get('timestamp')}), 'stamp': e.get('timestamp'), 'sitting': e.get('sessionId')})
+            continue
+        msg = e.get('message') if e.get('type') == 'message' else None
+        if isinstance(msg, dict) and msg.get('role') == 'user':
+            c = msg.get('content')
+            text = c if isinstance(c, str) else ' '.join(b.get('text', '') for b in c or [] if isinstance(b, dict) and b.get('type') == 'text')
+            if text.lstrip().startswith(('<skill ', '<command-message>', '<task-notification>')):
+                continue
+            out.append({'text': text, 'at': when({'at': e.get('timestamp')}), 'stamp': e.get('timestamp'), 'sitting': session_id})
     return out
 
 
@@ -389,30 +410,73 @@ def proposal_targets(text):
     return [t.strip() for t in line.group(1).split(',')] if line else []
 
 
+def pi_transcripts_dir():
+    return Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi' / 'agent') / 'sessions'
+
+
 def transcripts_dir():
-    """Where the runtime keeps its transcripts: its config folder, which a person or a harness may have moved."""
+    """Where the active runtime keeps its transcripts: its config folder, which a person or a harness may have moved."""
+    if os.environ.get('PI_CODING_AGENT') or os.environ.get('PI_CODING_AGENT_DIR') or os.environ.get('PI_SESSION_ID'):
+        if not os.environ.get('CLAUDE_CONFIG_DIR') and not os.environ.get('CLAUDECODE'):
+            return pi_transcripts_dir()
     return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'projects'
 
 
+def transcripts_dirs(top=None):
+    """All candidate transcript roots when `top` is None; `[top]` when a caller pins one."""
+    if top is not None:
+        return [Path(os.path.realpath(top))]
+    primary = transcripts_dir()
+    claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'projects'
+    pi = pi_transcripts_dir()
+    out = []
+    for candidate in (primary, claude, pi):
+        resolved = Path(os.path.realpath(candidate))
+        if resolved not in out:
+            out.append(resolved)
+    return out
+
+
 def project_dirs(ws, top=None):
-    """The folders the runtime keeps this workspace's transcripts in: one per spelling of the workspace's path."""
+    """The folders the runtime keeps this workspace's transcripts in: one per spelling of the workspace's path across
+    both Claude Code (-path-with-dashes) and Pi (--path-with-dashes--)."""
     # ponytail: the runtime names the folder after the path, each character that is no letter or digit made a dash,
     # and shortens a very long path its own way. A workspace on such a path is not found and its yes is refused at
     # the boundary; read the folder from the session start's own transcript path if that ever bites.
-    top = Path(os.path.realpath(top or transcripts_dir()))
-    return [top / re.sub(r'[^A-Za-z0-9]', '-', path) for path in dict.fromkeys((os.path.realpath(ws), os.path.abspath(ws)))]
+    spellings = list(dict.fromkeys((os.path.realpath(ws), os.path.abspath(ws))))
+    out = []
+    for root in transcripts_dirs(top):
+        for path in spellings:
+            claude_slug = re.sub(r'[^A-Za-z0-9]', '-', path)
+            pi_slug = '--' + re.sub(r'[/\\:]', '-', path.lstrip('/\\')) + '--'
+            for slug in dict.fromkeys((claude_slug, pi_slug)):
+                d = root / slug
+                if d not in out:
+                    out.append(d)
+    return out
 
 
 def sitting_transcripts(ws, sitting, top=None):
-    """The runtime's own transcripts of a sitting in this workspace, as text, found by the sitting's id. A path a
-    ledger line names is never read, and neither is another workspace's folder: either would point the check at a
-    file a session put there."""
+    """The runtime's own transcripts of a sitting in this workspace, as text, found by the sitting's id. Supports both
+    Claude (<sitting>.jsonl) and Pi (<timestamp>_<sitting>.jsonl). A path a ledger line names is never read, and
+    neither is another workspace's folder: either would point the check at a file a session put there."""
     if not re.fullmatch(r'[\w-]{1,100}', sitting):
         return []
-    files = [d / f'{sitting}.jsonl' for d in project_dirs(ws, top) if not d.is_symlink()]
-    # the listing, not the open, says what the file is called: a file system that ignores case opens a look-alike
-    return [f.read_text(encoding='utf-8', errors='replace') for f in files
-            if f.is_file() and not f.is_symlink() and f.name in os.listdir(f.parent)]
+    exact, suffixed = f'{sitting}.jsonl', f'_{sitting}.jsonl'
+    out = []
+    for d in project_dirs(ws, top):
+        if not d.is_dir() or d.is_symlink():
+            continue
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        for name in sorted(entries):
+            if name == exact or name.endswith(suffixed):
+                f = d / name
+                if f.is_file() and not f.is_symlink():
+                    out.append(f.read_text(encoding='utf-8', errors='replace'))
+    return out
 
 
 def proof_problem(ws, e, approvers, strict=True, transcripts=None):
