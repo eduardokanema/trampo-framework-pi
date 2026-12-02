@@ -220,6 +220,15 @@ class PiSetupAndSyncHooks(unittest.TestCase):
         self.assertEqual(summary['tools']['bash']['failed'], 1)
         self.assertEqual(summary['programs']['pytest'], 3)
 
+    def test_doctor_does_not_flag_package_semver_specifiers_as_emails(self):
+        import doctor
+        ws = testenv.workspace(Path(self.tmp.name) / 'ws')
+        note = ws / 'notes.md'
+        note.write_text('Installed context-mode@2.2.4 and actions/checkout@v4.1.1.\n')
+        self.assertEqual(doctor.check_sensitive(ws, [note], doctor.PERSONAL_PATTERNS), [])
+        note.write_text('Contact person@example.invalid.\n')
+        self.assertEqual(len(doctor.check_sensitive(ws, [note], doctor.PERSONAL_PATTERNS)), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

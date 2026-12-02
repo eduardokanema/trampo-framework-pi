@@ -27,7 +27,7 @@ SECRET_PATTERNS = [
 # ponytail: regex guesses, not detection. English street words and common phone shapes only, and a
 # person's name is never caught. Upgrade path: a per-team pattern list in workspace.yaml, or a PII library.
 PERSONAL_PATTERNS = [
-    ('an email address', re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')),
+    ('an email address', re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b')),
     ('a phone number', re.compile(r'(?<![\w.+-])(?:\+\d[\d ()-]{7,}\d|\(?0\d[\d ()-]{6,}\d|\d{3}[ .-]\d{3}[ .-]\d{4})(?![\w-])')),
     ('a street address', re.compile(r'\b\d{1,5}[A-Za-z]? (?:[A-Z][a-z]+ ){1,3}'
                                     r'(?:Street|St|Road|Rd|Lane|Ln|Court|Ct|Avenue|Ave|Drive|Dr|Close|Place|Pl|Way)\b')),
