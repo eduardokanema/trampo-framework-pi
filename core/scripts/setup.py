@@ -270,7 +270,12 @@ def agreed(ws, a, sitting):
     read = [(t, approval.verdict(t['text'], KEY)) for t in sorted(said, key=lambda t: t['at'])]
     read = [(t, v) for t, v in read if v]
     if not read or read[-1][1] != 'yes':
-        why = 'their latest answer about the setup is not an agreement' if read else 'they have not answered since it was shown'
+        if not said:
+            why = 'they have not answered since it was shown'
+        elif read:
+            why = 'their latest answer about the setup is not an agreement (a refusal or condition word such as if, when, after or wait holds it back)'
+        else:
+            why = 'their latest answer about the setup is not an agreement (it needs an explicit yes phrase such as yes, go ahead or approve)'
         raise Refused(f'{shown(me, 60)} has not agreed to the summary: {why}. Show the summary and wait for a typed sentence that says '
                       f'yes to the setup, such as "{AGREE}"')
     return me, read[-1][0]
@@ -389,6 +394,7 @@ def build(ws, a, sitting):
                             'msg_sha': approval.sha(said['text']), 'msg_at': said.get('stamp'), 'text_sha': text_sha})
     ref = [e for e in common.session_events(ws, sid) if e.get('ev') == 'approve'][-1]['event_id']
     out = [f'The workspace for {a["team"]} is built. {me} agreed to the setup summary, and that is recorded as the founding approval.']
+    (ws / 'setup-answers.yaml').unlink(missing_ok=True)
     if a['storage'] == 'git':
         git(ws, 'add', '-A')
         mail = [] if git(ws, 'config', 'user.email')[1] else ['-c', 'user.email=not-set@invalid']

@@ -133,7 +133,8 @@ class PiSetupAndSyncHooks(unittest.TestCase):
         ws = Path(self.tmp.name) / 'personal'
         repo = Path(self.tmp.name) / 'code-repo'
         repo.mkdir(parents=True)
-        answers = Path(self.tmp.name) / 'answers.yaml'
+        ws.mkdir(parents=True)
+        answers = ws / 'setup-answers.yaml'
         answers.write_text(f'setup: lite\nteam: personal\napprovers:\n  - Robin Vale\nrepositories:\n  - {repo}\n')
         sid = 'pi-setup-session-01'
         git_cfg = Path(self.tmp.name) / 'gitconfig'
@@ -149,13 +150,22 @@ class PiSetupAndSyncHooks(unittest.TestCase):
             shown = json.loads((ws / '.trampo/state/setup-shown').read_text())
             shown['at'] = 100.0
             (ws / '.trampo/state/setup-shown').write_text(json.dumps(shown))
-            pi_sitting(ws, sid, ('human', 'Yes, go ahead with the setup.'))
 
+            # Conditional or non-explicit answers explain why rather than claiming no answer arrived
+            pi_sitting(ws, sid, ('human', 'continue the setup, if we find issues we can patch them'))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(setup.main([str(ws), 'build', str(answers)]), 1)
+            self.assertIn('condition word', err.getvalue())
+            self.assertTrue(answers.is_file())
+
+            pi_sitting(ws, sid, ('human', 'Yes, go ahead with the setup.'))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(setup.main([str(ws), 'build', str(answers)]), 0)
             self.assertIn('The workspace for personal is built', out.getvalue())
             self.assertTrue((ws / 'workspace.yaml').is_file())
+            self.assertFalse(answers.exists())
 
     def test_sync_gate_and_combined_hooks_read_pi_tool_calls_and_assistant_text(self):
         ws = testenv.workspace(Path(self.tmp.name) / 'ws')
